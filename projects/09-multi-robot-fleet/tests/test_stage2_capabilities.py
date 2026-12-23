@@ -583,7 +583,6 @@ def test_every_check_is_frozen_and_carries_a_sentence():
 #: delivered. That is a missing legal arrival point, not a missing action.
 EXPECTED_BLOCKED = {
     'F03': ['pad_occupation_by_crossing'],
-    'F10': ['permit_renewal_interrupt'],
     'I03': ['batch_driver_extended'],
     'I07': ['db_fault_injection'],
 }
@@ -625,6 +624,7 @@ def test_the_blocked_cases_are_exactly_the_registered_set():
         f"the blocked set changed: {still}")
     assert data["cases"]["I06"]["steps"][0]["do"]["action"] == "stop_truth_collector"
     assert data["cases"]["I08"]["steps"][0]["do"]["action"] == "terminate_run"
+    assert data["cases"]["F10"]["steps"][0]["do"]["action"] == "suspend_permit_renewal"
 
 
 def test_every_prerequisite_key_is_declared():

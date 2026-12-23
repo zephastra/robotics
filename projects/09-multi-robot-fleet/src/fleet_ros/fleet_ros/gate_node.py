@@ -832,6 +832,7 @@ class GateNode(Node):
             "commanded_linear_mps": round(decision.allowed_linear_mps, 5),
             "commanded_angular_radps": round(decision.allowed_angular_radps, 5),
             "measured_speed_mps": round(self._speed, 5),
+            "gate_mono": time.monotonic(),
             "zero_published_at": self.gate.zero_published_at,
             "stopped_confirmed_at": self.gate.stopped_confirmed_at,
             "zero_is_not_stopped": True,

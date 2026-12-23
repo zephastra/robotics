@@ -849,6 +849,18 @@ class TaskService(Node):
         for rid in list(self.crossings):
             item = self.crossings[rid]
             code = item.proc.poll()
+            state = self.states[rid]
+            if (state.executing == item.task_id and self._fresh(rid, now)
+                    and state.gate_reason == ReasonCode.PERMIT_EXPIRED.value
+                    and not self.ledger.get(item.task_id).state.terminal):
+                why = f"{rid}: crossing permit expired; operator clearance required"
+                self._park_robot(rid, why)
+                self._park(item.task_id, why, reason=ReasonCode.PERMIT_EXPIRED)
+                if code is None:
+                    self._kill_crossing(item)
+                self.done_commands.add(item.command_id)
+                del self.crossings[rid]
+                continue
             if code is None:
                 if now > item.deadline:
                     self._kill_crossing(item)
@@ -1797,6 +1809,8 @@ class TaskService(Node):
 
     def _issue_legs(self, now: float) -> None:
         for rid, task_id in self._active():
+            if rid in self.parked:
+                continue
             if rid in self.pending or rid in self.crossings:
                 # A crossing IS this robot's live command generation while it runs, so no leg
                 # may be issued beside it (CONTRACTS section 4).

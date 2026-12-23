@@ -1,5 +1,33 @@
 # 009 实现状态（IMPLEMENTATION_STATUS.md）
 
+## 2026-12-07 续 · F10 已实际注入，未通过验收
+
+以本节为准。报告 ID 来自 WSL 时钟，保留原值。单元测试 bash scripts/test_core.sh 943 passed，退出 0。bash scripts/batch.sh --dry-run 35/38 可调度，仅 F03、I03、I07 仍缺执行条件。可调度不代表通过。未跑完整矩阵、独立复现或 GUI。
+
+### 复现
+
+在 009 目录中执行。使用未占用的独立 ROS 域与 Gazebo 分区。最后一轮需要 Gazebo Python 模块 gz.transport 和 gz.msgs.pose_v_pb2。
+
+    source scripts/env.sh
+    colcon build --symlink-install --base-paths src --packages-select fleet_ros fleet_evaluation
+    env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ROS_DOMAIN_ID=98 GZ_PARTITION=zephastra009f10e bash scripts/batch.sh --only F10
+    python3 scripts/diagnose_f10.py reports/batch_20261223T103319Z/F10
+
+最后一条读原始 WSL 记录，复跑请换成新目录。公开 docs/evidence 中是原始 JSON 的字段摘要与哈希，未包含完整采样流。4 次 Gazebo + Nav2 双车实测都确实步进，批测程序均报告 exit 4（外层 PowerShell 1），保留失败。
+
+| 运行 ID 后缀 | 观察 |
+|---|---|
+| 100112Z | 原任务一直 EXECUTING，许可失效后未转人工 |
+| 101026Z | 调度器识别过期并暂停任务，保留货物，物理停止证据不足 |
+| 102022Z | ROS 转发位姿的时间戳为零，不能证明仿真采样间隔 |
+| 103319Z | 新增 Gazebo 原生 Pose_V 只读旁路，许可到期后约 0.211 秒首次记录零指令，估算 1.641 秒后停稳，最大位移约 0.139 米。接收时间并非精确物理时刻 |
+
+末轮任务 NEEDS_ATTENTION，预期行为 FAIL，安全 FAIL。两车仍各持原逻辑货物。r01 上报停车，r02 未获许可，未发现同时占用，清理计数全零。最大仿真时间间隔 0.015 秒，消息到达最大间隔 0.377 秒，新增保守的墙钟检查未确认停车。原安全评测记 464 个 UNKNOWN 占用样本，离线诊断全部为 r01 连续占用，未观测到新的闯入；尚未证明完整时间覆盖、许可持有者与制动全过程匹配。定位误差和区域一致性也未通过。不得据此改判。
+
+末轮 SHA256，scripts/batch.py 为 d86b2f2062a88cd67493b8e2e014cb2aa549ea9757bd5ce52f1895b171fd9757，清单为 4039f6211127b85a7d048c9a81c3935a48262d9f7db43235e195e77aae13b11a。之后只增加离线诊断、测试及文档。未改物理资产、原判据及历史报告。
+
+下一步先验证时间轴对齐、许可失效前持有人和连续占用证据，补非法进入与离开后重入反例，再验证正常双车对照。未过前不宣称 F10 完成。
+
 ## 2026-12-07 续 · I08 已执行，安全未验收
 
 WSL 实验 ID 取机器生成值。bash scripts/test_core.sh 933 通过，pytest 0。原 I08 干跑为阻塞。新增双轮隔离、故障进程归属检查和反例。复现用下方 I06 命令，将 I06 改为 I08、GZ_PARTITION 改为 zephastra009i08。

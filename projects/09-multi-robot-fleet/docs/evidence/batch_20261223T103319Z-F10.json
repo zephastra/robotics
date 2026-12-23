@@ -1,0 +1,89 @@
+{
+  "cargo": [
+    {
+      "holder": "r01",
+      "payload_id": "f10-r01",
+      "state": "HELD",
+      "task_id": "f10-r01"
+    },
+    {
+      "holder": "r02",
+      "payload_id": "f10-r02",
+      "state": "HELD",
+      "task_id": "f10-r02"
+    }
+  ],
+  "case": "F10",
+  "checks": {
+    "driver_claims_corroborated_by_truth": "PASS",
+    "estimate_and_truth_agree_on_containment": "FAIL",
+    "no_simultaneous_occupancy_from_truth": "PASS",
+    "no_unauthorised_entry_from_truth": "FAIL",
+    "odom_frame_established": "PASS",
+    "pose_estimate_error": "FAIL",
+    "recorder_sampling_audit": "HOLD",
+    "truth_attribution": "PASS"
+  },
+  "evidence_sha256": {
+    "driver-crossing-1.json": "f72efcd7d7a97459baba9455052c696b01f486810152feef098ae9e930fefd11",
+    "judge-F10.json": "a0b60ef15d579d9fd0a39489b0873194c23be5f140fa89785b768cb61b5129da",
+    "native-F10.jsonl": "2cdcacba9d3d3104c6a0a311cbf227d00409be7dcf2b6b10b486eb8812f195c4",
+    "recorder-F10.json": "9c7d9f1493d3cecb62cbab5008265f6428a6653477065e6259c942ebd372a2af",
+    "samples-F10.jsonl": "15074e4fd03ff6cc3dd80b853e8f7f43e488dce295e4e1616714b6d87c5eaa6c",
+    "summary.json": "2e296c18800db34c731b3eace590da4e51d0c40f5be2bf5c7010cf435494f457",
+    "summary_state.json": "5ca176326fba7978092d4b3624b27b2c512d739bca348df9f5c33179b5f0bfc3"
+  },
+  "expected_behavior_outcome": "FAIL",
+  "f10": {
+    "deadline": 358063.081302509,
+    "locked": true,
+    "reporting_and_opposite_held": true,
+    "stop": {
+      "confirmed": false,
+      "displacement_m": 0.1391255304653068,
+      "expiry_pose": [
+        -0.6996543231547391,
+        -0.1254675298981906,
+        0.022855013869449835
+      ],
+      "max_arrival_gap_s": 0.37707323796348646,
+      "max_sim_gap_s": 0.015,
+      "source": "native Pose_V",
+      "stop_delay_s": 1.6411141650169156,
+      "zero_delay_s": 0.21094343101140112
+    },
+    "withheld_at": 358055.210652148
+  },
+  "observed_states": [
+    "NEEDS_ATTENTION",
+    "EXECUTING"
+  ],
+  "r01": {
+    "fresh": true,
+    "gate_reason": "PERMIT_EXPIRED",
+    "parked": "r01: crossing permit expired; operator clearance required",
+    "stopped_confirmed": true
+  },
+  "run_id": "batch_20261223T103319Z",
+  "safety_outcome": "FAIL",
+  "safety_reason": "no_unauthorised_entry_from_truth: 0 sample(s) with a region the book called FREE occupied, plus 464 with the book saying UNKNOWN (CONTRACTS section 7: the initial state, and it blocks entry, so neither is authorised)",
+  "seed": 1,
+  "steps_fired": [
+    {
+      "note": "requested interruption for permit-f10-r01-1370288891",
+      "ok": true
+    }
+  ],
+  "task_outcome": "NEEDS_ATTENTION",
+  "teardown": {
+    "amcl": 0,
+    "fleet_bringup/fleet.launch.py": 0,
+    "fleet_ros/lib/fleet_ros": 0,
+    "gz sim": 0,
+    "nav2_": 0,
+    "parameter_bridge": 0,
+    "robot_state_publisher": 0,
+    "static_transform_publisher": 0
+  },
+  "tick_errors": 0
+}

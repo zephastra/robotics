@@ -119,6 +119,9 @@ class RobotLink:
     epoch: int = 0
     direction: str = ""
     permit_id: str = ""
+    renewals: int = 0
+    blocked_at: float = 0.0
+    deadline: float = 0.0
     last_reason: str = ""
     last_detail: str = ""
 
@@ -232,6 +235,8 @@ class FleetCoordinator(Node):
         self.occupancy_settle_s = float(p("occupancy_settle_s").value)
         self.renew_margin_s = float(p("renew_margin_s").value)
         self._wall_start = time.monotonic()
+        import os
+        self._fault_dir = os.environ.get("FLEET009_F10_DIR") if os.environ.get("FLEET009_OWNER") else None
         self._sweep_done = False
         # How many times UNKNOWN state was lifted on fresh poses. Reported so a
         # run cannot silently depend on it without saying so.
@@ -664,6 +669,10 @@ class FleetCoordinator(Node):
             localization_valid=True,
         )
         if res.granted:
+            if link.permit_id != res.permit.permit_id:
+                link.renewals = 0
+                link.blocked_at = 0.0
+            link.deadline = self._wall_start + res.permit.expires_at
             link.task_id = req.task_id
             link.boot_id = req.boot_id
             link.revision = int(req.revision)
@@ -724,6 +733,15 @@ class FleetCoordinator(Node):
             resp.reason_code = ReasonCode.INVALID_INPUT.value
             resp.detail = f"unknown direction {req.direction!r}"
             return resp
+        if self._fault_dir and req.robot_id == "r01" and link.renewals:
+            command = Path(self._fault_dir) / "suspend-r01"
+            if (command.is_file() and req.permit_id and req.permit_id == link.permit_id
+                    and command.read_text() == req.permit_id):
+                link.blocked_at = link.blocked_at or time.monotonic()
+                resp.granted = False
+                resp.reason_code = ReasonCode.PERMIT_STALE.value
+                resp.detail = "F10: renewal withheld; existing expiry unchanged"
+                return resp
         try:
             permit = self.manager.renew(
                 req.direction,
@@ -748,6 +766,8 @@ class FleetCoordinator(Node):
         resp.granted = True
         resp.valid_for_wall_s = max(0.0, permit.expires_at - wall)
         resp.reason_code = ReasonCode.OK.value
+        link.renewals += 1
+        link.deadline = self._wall_start + permit.expires_at
         resp.detail = f"renewed for {resp.valid_for_wall_s:.2f}s"
         return resp
 
@@ -850,6 +870,11 @@ class FleetCoordinator(Node):
                     "task_id": link.task_id,
                     "direction": link.direction,
                     "permit_id": link.permit_id,
+                    "live_id": link.permit_id if self._live_permit(r) else "",
+                    "renewals": link.renewals,
+                    "blocked_at": link.blocked_at,
+                    "deadline": link.deadline,
+                    "valid_pose": self._pose_or_none(r),
                     "pose": None if link.pose is None else [round(v, 4) for v in link.pose],
                     "pose_age_s": None if link.pose_age_s(self._now()) is None
                     else round(link.pose_age_s(self._now()), 3),

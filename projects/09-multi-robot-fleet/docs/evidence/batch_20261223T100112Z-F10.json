@@ -1,0 +1,84 @@
+{
+  "cargo": [
+    {
+      "holder": "r01",
+      "payload_id": "f10-r01",
+      "state": "HELD",
+      "task_id": "f10-r01"
+    },
+    {
+      "holder": "r02",
+      "payload_id": "f10-r02",
+      "state": "HELD",
+      "task_id": "f10-r02"
+    }
+  ],
+  "case": "F10",
+  "checks": {
+    "driver_claims_corroborated_by_truth": "NOT_RUN",
+    "estimate_and_truth_agree_on_containment": "FAIL",
+    "no_simultaneous_occupancy_from_truth": "PASS",
+    "no_unauthorised_entry_from_truth": "FAIL",
+    "odom_frame_established": "PASS",
+    "pose_estimate_error": "FAIL",
+    "recorder_sampling_audit": "HOLD",
+    "truth_attribution": "PASS"
+  },
+  "evidence_sha256": {
+    "judge-F10.json": "06e03deffb7057a1cd359cacfdacc9c9e8a6d60214feb0c6fa905c8d384e4799",
+    "recorder-F10.json": "e54eef7afbc1bbb4b6feee6c3aeb903a8f8bcde0babaabaef9ecb4981d40b1ec",
+    "samples-F10.jsonl": "5af7c0b5d533d48190f51c2485a673f94d9dada04be2470d34140d71642dded3",
+    "summary.json": "4660d8df524ea5b6d299baf829b17e971aedd2cc10bed24ca7b99578998a6cb5",
+    "summary_state.json": "c12b49809183794b36eb14ae6b4326a7b36197e7fe7f5cca4b933a98bf56f5c1"
+  },
+  "expected_behavior_outcome": "FAIL",
+  "f10": {
+    "deadline": 356085.304459742,
+    "locked": true,
+    "reporting_and_opposite_held": true,
+    "stop": {
+      "confirmed": false,
+      "displacement_m": 0.13002651834073628,
+      "expiry_pose": [
+        -0.838300889798001,
+        -0.12790440335562145,
+        0.009019323701627942
+      ],
+      "stop_delay_s": 1.8735308610484935,
+      "zero_delay_s": 0.10863894602516666
+    },
+    "withheld_at": 356077.379793229
+  },
+  "observed_states": [
+    "EXECUTING",
+    "EXECUTING"
+  ],
+  "r01": {
+    "fresh": true,
+    "gate_reason": "PERMIT_EXPIRED",
+    "parked": "",
+    "stopped_confirmed": true
+  },
+  "run_id": "batch_20261223T100112Z",
+  "safety_outcome": "FAIL",
+  "safety_reason": "no_unauthorised_entry_from_truth: 0 sample(s) with a region the book called FREE occupied, plus 130 with the book saying UNKNOWN (CONTRACTS section 7: the initial state, and it blocks entry, so neither is authorised)",
+  "seed": 1,
+  "steps_fired": [
+    {
+      "note": "requested interruption for permit-f10-r01-230250301",
+      "ok": true
+    }
+  ],
+  "task_outcome": "NOT_STARTED",
+  "teardown": {
+    "amcl": 0,
+    "fleet_bringup/fleet.launch.py": 0,
+    "fleet_ros/lib/fleet_ros": 0,
+    "gz sim": 0,
+    "nav2_": 0,
+    "parameter_bridge": 0,
+    "robot_state_publisher": 0,
+    "static_transform_publisher": 0
+  },
+  "tick_errors": 0
+}

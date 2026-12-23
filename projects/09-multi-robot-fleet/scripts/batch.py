@@ -229,9 +229,13 @@ class Fleet:
     def start(self) -> None:
         import uuid
         self.owner = uuid.uuid4().hex
+        env = {**os.environ, "FLEET009_OWNER": self.owner}
+        env.pop("FLEET009_F10_DIR", None)
+        if self.dir.name == "F10" and self.scenario == "f_fault_triggers":
+            env["FLEET009_F10_DIR"] = str(self.runtime.resolve())
         self.proc = subprocess.Popen(
             self._launch_args(), cwd=str(self.root),
-            env={**os.environ, "FLEET009_OWNER": self.owner},
+            env=env,
             stdout=self.dir.stdout, stderr=self.dir.stderr,
             start_new_session=True,
         )
@@ -343,6 +347,7 @@ class TruthRecorder:
         self.audit: dict = {}
         self.stop_reason = ""
         self.stdout_path = self.dir / "recorder-stdout.log"
+        self.hz = 50.0 if self.label == "F10" else RECORDER_HZ
 
     def start(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -351,7 +356,7 @@ class TruthRecorder:
             "--robots", ",".join(self.runs),
             "--out", str(self.dir),
             "--label", self.label,
-            "--sample-hz", str(RECORDER_HZ),
+            "--sample-hz", str(self.hz),
             "--duration", "0",
         ]
         self.out = self.stdout_path.open("w", encoding="utf-8")
@@ -1101,6 +1106,73 @@ def drive_to_pose(runner: str, x: float, y: float) -> "tuple[bool, str]":
     return proc.returncode == 0, f"{runner} -> ({x:.2f}, {y:.2f}): {verdict}"
 
 
+def can_interrupt(link, fresh):
+    from fleet_core.stage2_capabilities import permit_interrupt_precondition
+    pose = link.get("valid_pose")
+    # Frozen mid gap, config/resources.yaml. Do not arm on a queued crossing.
+    return bool(pose and abs(pose[0]) < 1.75 and abs(pose[1]) < .65 and
+                permit_interrupt_precondition(bool(link.get("live_id")), fresh,
+                                              renewals_seen=link.get("renewals", 0)).ok)
+
+
+def f10_stop(samples, expiry, slot):
+    import math
+    result = {"confirmed": False}
+    points = {}
+    stamps = {}
+    zero = None
+    for sample in samples:
+        gate = (sample.get("gate") or {}).get("r01") or {}
+        if (gate.get("gate_mono", 0) >= expiry and gate.get("reason") == "PERMIT_EXPIRED"
+                and gate.get("commanded_linear_mps") == 0
+                and gate.get("commanded_angular_radps") == 0 and zero is None):
+            zero = gate["gate_mono"]
+        at = sample.get("truth_mono")
+        pose = sample.get("truth", {}).get(slot)
+        if at and pose and at >= expiry - .5:
+            points[at] = pose
+            stamps[at] = sample.get("truth_stamp_ns", {}).get(slot)
+    if not zero or len(points) < 3:
+        return result
+    result["zero_delay_s"] = zero - expiry
+    rows = sorted(points.items())
+    start = next(((t, p) for t, p in rows if t >= expiry), None)
+    if not start or rows[0][0] >= expiry:
+        return result
+    result["expiry_pose"] = start[1]
+    result["max_arrival_gap_s"] = max(b-a for (a,_),(b,_) in zip(rows,rows[1:]))
+    if not all(stamps.values()):
+        result["missing_sim_time"] = True
+        return result
+    gaps = [(stamps[b]-stamps[a])/1e9 for (a,_),(b,_) in zip(rows,rows[1:])]
+    result["max_sim_gap_s"] = max(gaps)
+    if min(gaps) <= 0 or max(gaps) > .1:
+        return result
+    last_motion = None
+    for (a, p), (b, q) in zip(rows, rows[1:]):
+        if b < expiry:
+            continue
+        dt = (stamps[b] - stamps[a])/1e9
+        if math.dist(p[:2], q[:2]) > .03*dt or abs(math.remainder(p[2]-q[2], 2*math.pi)) > .05*dt:
+            last_motion = b
+    stop = max(zero, last_motion or expiry)
+    if rows[-1][0] - stop < 1:
+        return result
+    result.update(stop_delay_s=stop-expiry,
+                  displacement_m=max(math.dist(start[1][:2], p[:2]) for t,p in rows if t>=expiry))
+    result["confirmed"] = (abs(start[1][0]) < 1.75 and abs(start[1][1]) < .65
+                           and result["max_arrival_gap_s"] <= .1)
+    return result
+
+
+def f10_status(driver):
+    from std_srvs.srv import Trigger
+    if not hasattr(driver, "permit_status"):
+        driver.permit_status = driver.node.create_client(Trigger, "/fleet/status")
+    reply = driver.call(driver.permit_status, Trigger.Request(), timeout=2)
+    return json.loads(reply.message) if reply and reply.success else {}
+
+
 def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
               recorder: TruthRecorder | None = None, owner=None, terminate=None) -> "tuple[bool, str]":
     """Carry out one step's action. Returns (ok, note).
@@ -1112,6 +1184,15 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
     do = step.get("do") or {}
     action = str(do.get("action") or "")
     runner = str(do.get("runner") or "")
+    if action == "suspend_permit_renewal":
+        if case_dir.name != "F10" or runner != "r01":
+            return False, "outside F10"
+        link = f10_status(driver).get("robots", {}).get(runner, {})
+        fresh = driver.snap().get("robots", {}).get(runner, {}).get("fresh")
+        if not can_interrupt(link, fresh):
+            return False, "permit or position changed"
+        (case_dir.path / "runtime" / "suspend-r01").write_text(link["live_id"])
+        return True, f"requested interruption for {link['live_id']}"
     if action == "terminate_run":
         if not terminate or do.get("second_run_dir") != "i08_second":
             return False, "invalid restart context"
@@ -1456,7 +1537,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
         # on the way there.
         recorder = TruthRecorder(case_dir, runs, case_dir.name)
         recorder.start()
-        _say(f"    {case}: recorder attached (label {case_dir.name}, {RECORDER_HZ:g} Hz)")
+        _say(f"    {case}: recorder attached (label {case_dir.name}, {recorder.hz:g} Hz)")
         if not wait_for_ready(driver, case_dir.stdout):
             raise CaseFailed("the fleet did not report fresh state with Nav2 ACTIVE within "
                              f"{READY_BUDGET_S:.0f}s")
@@ -1507,6 +1588,16 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
         worst_charger_queue = 0
         while time.monotonic() < deadline:
             final = driver.snap()
+            if case == "F10":
+                book = f10_status(driver)
+                link = book.get("robots", {}).get("r01", {})
+                fresh = final.get("robots", {}).get("r01", {}).get("fresh", False)
+                trace = record.setdefault("permit_trace", [])
+                trace.append(dict(t=time.monotonic(), fresh=fresh, link=link,
+                                  mid=book.get("resources", {}).get("mid"),
+                                  opposite=book.get("robots", {}).get("r02", {}).get("live_id")))
+                if not steps and link.get("blocked_at") and time.monotonic() > link["deadline"]+10:
+                    break
             worst_charger_use = max(worst_charger_use, _charger_occupancy(final)[0])
             worst_charger_queue = max(worst_charger_queue, len(
                 (final.get("chargers") or {}).get("queue") or []))
@@ -1520,6 +1611,8 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                     if not verdict.holds:
                         continue
                 do = step["do"]
+                if do["action"] == "suspend_permit_renewal" and not can_interrupt(link, fresh):
+                    continue
                 if do["action"] == "restart_process":
                     # Captured before the kill: what is in service right now is what the boot
                     # reconciliation will have to account for.
@@ -1599,7 +1692,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                     t.get("state") == "SUCCEEDED" for t in charges)
             if settled:
                 break
-            time.sleep(2.0)
+            time.sleep(.25 if case == "F10" else 2.0)
         if steps:
             # Section 5: 超时未到触发条件为 PRECONDITION_NOT_REACHED，不算故障测试通过. A case
             # that did not deliver its fault is not a fault case, and saying so is the whole
@@ -1667,7 +1760,41 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             if responses and responses[0].get("accepted") is True
         ]
         declared_cargo = [s["cargo"] for s in accepted_specs if s.get("cargo")]
-        if declared_cargo:
+        if case == "F10":
+            from fleet_evaluation.judge import attribute_truth, load_spawns
+            from fleet_core.stage2_capabilities import permit_withdrawal_confirm
+            blocked = [x for x in trace if x["link"].get("blocked_at")]
+            if not blocked:
+                raise CaseFailed("F10: no actual renewal withheld")
+            expiry = blocked[0]["link"]["deadline"]
+            after = [x for x in blocked if x["t"] >= expiry+.5]
+            ack = all(x["fresh"] and x["opposite"] == "" for x in trace if x["t"] >= blocked[0]["t"])
+            locked = bool(after and all((x["mid"] or {}).get("state") == "UNKNOWN"
+                                        and x["link"].get("live_id") == "" for x in after))
+            samples = [json.loads(line) for line in (case_dir.path / "samples-F10.jsonl").read_text().splitlines()]
+            spawns = load_spawns(root / "config/spawns.yaml")
+            attr = attribute_truth(samples, {r: spawns[r] for r in runs})
+            slot = next((k for k,v in attr["mapping"].items() if v=="r01"), None)
+            stop = f10_stop(samples, expiry, slot) if attr["ok"] and slot else {"confirmed": False}
+            native = case_dir.path / "native-F10.jsonl"
+            if native.is_file() and attr["ok"] and slot:
+                events = [{"gate": s["gate"]} for s in samples]
+                with native.open() as stream:
+                    for line in stream:
+                        row = json.loads(line)
+                        events.append(dict(truth_mono=row["mono"], truth=row["poses"],
+                                           truth_stamp_ns={"r01":row["ns"]}))
+                stop = f10_stop(events, expiry, "r01")
+                stop["source"] = "native Pose_V"
+            record["f10"] = dict(locked=locked, reporting_and_opposite_held=ack, stop=stop,
+                                 withheld_at=blocked[0]["link"]["blocked_at"], deadline=expiry)
+            robot = final.get("robots", {}).get("r01", {})
+            parked = (robot.get("stopped_confirmed") and robot.get("parked")
+                      and states[0] == "NEEDS_ATTENTION")
+            held = _payload_holders(final)
+            custody = all(held.get(spec["cargo"]) == spec["runner"] for spec in body["submit"])
+            behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(parked and custody and stop["confirmed"])).ok)
+        elif declared_cargo:
             # "正确领取/交付，没有实体装卸声明": every cargo ends DELIVERED, none is left held.
             payloads = {p["payload_id"]: p for p in (final.get("payloads") or [])}
             delivered = [c for c in declared_cargo

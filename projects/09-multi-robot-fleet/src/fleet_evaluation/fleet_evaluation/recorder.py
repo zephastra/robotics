@@ -143,6 +143,14 @@ class Recorder(Node):
         self._outstanding: dict[str, object] = {}
 
         self.create_subscription(TFMessage, truth_topic, self._on_truth, truth_qos())
+        if label == "F10":
+            # Keep the original ROS witness untouched. The bridge drops Pose_V's
+            # header; the independent native stream retains simulation time.
+            from gz.transport import Node as TransportNode
+            from gz.msgs.pose_v_pb2 import Pose_V
+            self.native = TransportNode()
+            self.native_file = (self.out_dir / "native-F10.jsonl").open("x", buffering=1)
+            self.native.subscribe(Pose_V, truth_topic, self._native_pose)
         for robot in robots:
             self.create_subscription(
                 Odometry, f"/{robot}/odom", self._mk_odom(robot), 10)
@@ -198,6 +206,13 @@ class Recorder(Node):
         self.gate[robot] = body
         self.gate_arrival[robot] = time.monotonic()
 
+    def _native_pose(self, message):
+        stamp = message.header.stamp
+        poses = {p.name: [p.position.x, p.position.y, yaw_from_quaternion(p.orientation)]
+                 for p in message.pose if p.name in self.robots}
+        self.native_file.write(json.dumps(dict(mono=time.monotonic(), poses=poses,
+                                               ns=stamp.sec*1000000000+stamp.nsec))+"\n")
+
     def _on_truth(self, msg: TFMessage) -> None:
         """Record EVERY transform's pose. No index arithmetic decides identity here.
 
@@ -218,9 +233,15 @@ class Recorder(Node):
         be checked beats one that is encoded -- and the cost is 16 positions per sample.
         """
         self.truth_messages += 1
+        self.truth_mono = time.monotonic()
+        # Arrival intervals on a slow host are not simulated motion intervals.
+        self.truth.clear()
+        self.truth_stamp_ns = {}
         width = len(msg.transforms)
         self.truth_widths.append(width)
         for slot, transform in enumerate(msg.transforms):
+            stamp = transform.header.stamp
+            self.truth_stamp_ns[str(slot)] = stamp.sec * 1_000_000_000 + stamp.nanosec
             t = transform.transform.translation
             self.truth[slot] = (
                 t.x,
@@ -292,6 +313,8 @@ class Recorder(Node):
         self._poll_claims()
         self.samples.append({
             "t": round(time.monotonic() - self.t0, 3),
+            "truth_mono": getattr(self, "truth_mono", None),
+            "truth_stamp_ns": getattr(self, "truth_stamp_ns", {}),
             "odom": {r: self.odom.get(r) for r in self.robots},
             "truth": {str(k): list(v) for k, v in sorted(self.truth.items())},
             "claim": self.claim,

@@ -621,30 +621,21 @@ cases:
   # filled this round; the row comes from section 5's table.
   F10:
     title: permit renewal stops while the robot keeps reporting
-    # RE-ACTIVATED 2026-09-19 (D-P17-26). This key was marked RETIRED in round 17
-    # on the claim that the mechanism had been built. It had not: permit_renewal_interrupt
-    # appears ONLY in the declaration layer (trigger.py, stage2_capabilities.py) and
-    # nowhere in the implementation, so this case's fault could never be delivered.
-    # Measured 2026-09-19: the case reported NOT_RUN -- the honest outcome -- while the
-    # manifest said it was runnable. This makes the manifest say so before the run.
-    # The intended workload is kept under intended_submit / intended_expect, so the
-    # case's content is preserved rather than deleted while it is blocked.
-    requires: [permit_renewal_interrupt]
     runners: [r01, r02]
     scenario: f_fault_triggers
-    intended_submit:
+    submit:
       - {pick: S_left_a, drop: S_right_b, cargo: f10-r01, request_id: f10-r01, runner: r01}
       - {pick: S_right_a, drop: S_left_b, cargo: f10-r02, request_id: f10-r02, runner: r02,
          wait_for: {robot_crossing: r01}}
-    intended_steps:
+    steps:
       # The robot must be INSIDE the passage for its permit to be live, and the interrupt
       # must not also stop it reporting -- `permit_interrupt_precondition` refuses a setup
       # where the robot went quiet, because that is the stale-state path and not this case.
       - when: {robot_crossing: r01}
         do: {action: suspend_permit_renewal, runner: r01}
     observe_s: 900.0
-    intended_truth: fleet_recorder
-    intended_expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
+    truth: fleet_recorder
+    expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
     note: >
       Section 5: 许可停止续约且车持续上报 -> 停车、资源回收、其他车不被骗. The third clause is
       the one worth naming: r02's own request is held until r01 is inside, so what is being

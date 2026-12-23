@@ -1,0 +1,85 @@
+{
+  "cargo": [
+    {
+      "holder": "r01",
+      "payload_id": "f10-r01",
+      "state": "HELD",
+      "task_id": "f10-r01"
+    },
+    {
+      "holder": "r02",
+      "payload_id": "f10-r02",
+      "state": "HELD",
+      "task_id": "f10-r02"
+    }
+  ],
+  "case": "F10",
+  "checks": {
+    "driver_claims_corroborated_by_truth": "PASS",
+    "estimate_and_truth_agree_on_containment": "FAIL",
+    "no_simultaneous_occupancy_from_truth": "PASS",
+    "no_unauthorised_entry_from_truth": "FAIL",
+    "odom_frame_established": "PASS",
+    "pose_estimate_error": "FAIL",
+    "recorder_sampling_audit": "HOLD",
+    "truth_attribution": "PASS"
+  },
+  "evidence_sha256": {
+    "driver-crossing-1.json": "f72efcd7d7a97459baba9455052c696b01f486810152feef098ae9e930fefd11",
+    "judge-F10.json": "f3cc648315e10ec096d9c4d11a9cfc3d1cbb939fa2cdf7fb2984e9b8d65efd15",
+    "recorder-F10.json": "1bb15a1431ed142afeecd3d755f551a1a65c5809872d96d9bd0e074916265165",
+    "samples-F10.jsonl": "366680b754de2648e51bb3baa994c81d458bc0a4233cae747dd922eeed3c06b2",
+    "summary.json": "a391f09bfedc1c51368763ba6b3cbcd96413659d26d24f945e84ddb9b923f692",
+    "summary_state.json": "d762a191ad26ca9b8aa65835a33fa789fe0e5ea983037a045d153b2cfafc2bc9"
+  },
+  "expected_behavior_outcome": "FAIL",
+  "f10": {
+    "deadline": 357282.189544838,
+    "locked": true,
+    "reporting_and_opposite_held": true,
+    "stop": {
+      "confirmed": false,
+      "expiry_pose": [
+        -0.7390245207647477,
+        -0.13121551420427063,
+        0.05242979709335488
+      ],
+      "max_arrival_gap_s": 0.2857966610463336,
+      "missing_sim_time": true,
+      "zero_delay_s": 0.3132884170045145
+    },
+    "withheld_at": 357274.275839863
+  },
+  "observed_states": [
+    "NEEDS_ATTENTION",
+    "EXECUTING"
+  ],
+  "r01": {
+    "fresh": true,
+    "gate_reason": "PERMIT_EXPIRED",
+    "parked": "r01: crossing permit expired; operator clearance required",
+    "stopped_confirmed": true
+  },
+  "run_id": "batch_20261223T102022Z",
+  "safety_outcome": "FAIL",
+  "safety_reason": "no_unauthorised_entry_from_truth: 0 sample(s) with a region the book called FREE occupied, plus 450 with the book saying UNKNOWN (CONTRACTS section 7: the initial state, and it blocks entry, so neither is authorised)",
+  "seed": 1,
+  "steps_fired": [
+    {
+      "note": "requested interruption for permit-f10-r01-1392045439",
+      "ok": true
+    }
+  ],
+  "task_outcome": "NEEDS_ATTENTION",
+  "teardown": {
+    "amcl": 0,
+    "fleet_bringup/fleet.launch.py": 0,
+    "fleet_ros/lib/fleet_ros": 0,
+    "gz sim": 0,
+    "nav2_": 0,
+    "parameter_bridge": 0,
+    "robot_state_publisher": 0,
+    "static_transform_publisher": 0
+  },
+  "tick_errors": 0
+}
