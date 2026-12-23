@@ -310,6 +310,10 @@ class Recorder(Node):
             },
         })
 
+        if self.samples[-1]["truth"] and not getattr(self, "_ready_sent", False):
+            (self.out_dir / f"truth-ready-{self.label}").write_text("1")
+            self._ready_sent = True
+
     def write(self) -> dict:
         path = self.out_dir / f"samples-{self.label}.jsonl"
         path.write_text("\n".join(json.dumps(s) for s in self.samples), encoding="utf-8")
@@ -424,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         _ignore_stops()
         audit = node.write()
         audit["stopped_by_signal"] = stopped["by"]
+        (node.out_dir / f"recorder-{node.label}.json").write_text(json.dumps(audit))
         print(json.dumps(audit, indent=2))
         # Leave without rclpy's teardown: DDS shutdown segfaults in this environment and
         # turns a finished recording into exit 139. The data is flushed above.

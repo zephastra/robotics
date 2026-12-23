@@ -1,5 +1,19 @@
 # 009 实现状态（IMPLEMENTATION_STATUS.md）
 
+## 2026-12-07 重启核对 · P7 矩阵仍未完成
+
+- 以本节为准，下面各节保留旧阶段记录。WSL 报告目录使用机器生成时间，和会话日期有偏差，按原始 ID 定位。
+- 基线 bash scripts/test_core.sh 920 通过。I06 原为 NOT_RUN，新增测试先有 4 项失败。接通后更新阻塞集合并保留断言，925 项通过，pytest 0。仅逻辑验证。
+- 实际 gazebo_nav2，ROS Lyrical、Gazebo 11.0.0~pre1、Python 3.14.4。首次 batch_20261223T091331Z 在 Ogre2 初始化段错误，无真值，NOT_RUN。第二次单独使用软件渲染，未改系统设置。复现命令：
+
+      env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ROS_DOMAIN_ID=98 GZ_PARTITION=zephastra009restart2 bash scripts/batch.sh --only I06
+
+- reports/batch_20261223T091754Z/I06/summary.json，SHA256 68afbdc24915a7a799aa6f0acff15a9c6cb42de76ab3a86345c227a7e1e5b127。仿真步进，614 条真值消息、373 个样本后停止记录，任务 SUCCEEDED、行为 PASS、安全 UNKNOWN，批测按设计拒绝验收（程序报告 exit 5，外层 PowerShell 返回 1）。清理计数全零。此处 PASS 仅指证据中断被识别，不能证明全程安全。
+- scripts/batch.py SHA256 216854b2ef2bb0e3a959dd090a4da1dec11e535013302d413713830c6db9ce65，config/scenarios/regression_v1.yaml 9fc64cb4e6b7f91699f249d868c5cb2ebb9631a0bcb58bec8ca34cd80ea8f8f3。未改场景资产。未重跑全量矩阵、独立复现或 GUI。
+- bash scripts/batch.sh --dry-run 38 个实例，33 可启动，5 阻塞。下一步先限定故障操作的进程归属并验证 I08，再做 F10 续约中断，随后补 F03 / I03 / I07。全量验收必须分开记录 I06 预期拒绝和实际安全失败。
+
+## 历史阶段记录
+
 更新时间：2026-09-15（P0 + P1 + P2）
 当前阶段：**P0 / P1 / P2 完成；P3 未开始**
 

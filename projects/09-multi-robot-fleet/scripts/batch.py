@@ -227,8 +227,11 @@ class Fleet:
         return args
 
     def start(self) -> None:
+        import uuid
+        self.owner = uuid.uuid4().hex
         self.proc = subprocess.Popen(
             self._launch_args(), cwd=str(self.root),
+            env={**os.environ, "FLEET009_OWNER": self.owner},
             stdout=self.dir.stdout, stderr=self.dir.stderr,
             start_new_session=True,
         )
@@ -270,11 +273,24 @@ class Fleet:
                     try:
                         self.proc.wait(timeout=10)
                     except subprocess.TimeoutExpired:
-                        # The direct child is stuck. The pkill sweep below still runs, so
+                        # The direct child is stuck. The owned sweep below still runs, so
                         # say nothing here and let the leftover count be the evidence.
                         pass
-        for pattern in self.LEFTOVER_PATTERNS:
-            subprocess.run(["pkill", "-f", pattern], capture_output=True, check=False)
+        # Detached descendants inherit a unique case token. A pidfd prevents PID reuse.
+        if getattr(self, "owner", None):
+            token = f"FLEET009_OWNER={self.owner}".encode()
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    fd = os.pidfd_open(int(entry.name))
+                    try:
+                        if token in (entry / "environ").read_bytes().split(b"\0"):
+                            signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    continue
         time.sleep(3)
         return self.leftovers()
 
@@ -429,6 +445,8 @@ def safety_from_judgement(result: dict) -> tuple[str, str]:
     failed = [v for v in verdicts if v[1] == "FAIL"]
     if failed:
         return ("FAIL", "; ".join(f"{n}: {d}" for n, _v, d in failed))
+    if "truth_interrupted" in by_name:
+        return ("UNKNOWN", "truth interrupted: the recording covers only a prefix")
     not_run = [v for v in verdicts if v[1] != "PASS"]
     if not_run:
         return ("UNKNOWN", "; ".join(f"{n} is {v}" for n, v, _d in not_run))
@@ -1064,7 +1082,8 @@ def drive_to_pose(runner: str, x: float, y: float) -> "tuple[bool, str]":
     return proc.returncode == 0, f"{runner} -> ({x:.2f}, {y:.2f}): {verdict}"
 
 
-def fire_step(driver: Driver, step: dict, case_dir: "CaseDir") -> "tuple[bool, str]":
+def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
+              recorder: TruthRecorder | None = None) -> "tuple[bool, str]":
     """Carry out one step's action. Returns (ok, note).
 
     The note is what goes in the record, so it says what was DONE rather than what was asked
@@ -1074,6 +1093,21 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir") -> "tuple[bool, s
     do = step.get("do") or {}
     action = str(do.get("action") or "")
     runner = str(do.get("runner") or "")
+    if action == "stop_truth_collector":
+        if (recorder is None or recorder.dir != case_dir.path or recorder.proc is None
+                or recorder.proc.poll() is not None):
+            return False, "no live recorder owned by this case"
+        ready = recorder.dir / f"truth-ready-{recorder.label}"
+        if not ready.is_file() or ready.read_text() != "1":
+            return False, "no truth sample yet"
+        # Mark the gap before requesting shutdown, including interrupted flushes.
+        detail = f"collector stop requested at wall_ns={time.time_ns()}"
+        (recorder.dir / "truth-gap.json").write_text(json.dumps({"detail": detail}))
+        audit = recorder.stop()
+        if (recorder.proc.poll() is None or not audit.get("stopped_by_signal")
+                or not audit.get("samples") or not audit.get("truth_messages")):
+            return False, "collector stop not confirmed"
+        return True, detail
     if action == "battery_inject":
         ok = inject_battery(driver, runner, float(do["fraction"]))
         return ok, (f"battery of {runner} forced to {do['fraction']}" if ok
@@ -1425,7 +1459,9 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                         ("SUCCEEDED", "FAILED", "CANCELED", "NEEDS_ATTENTION")
                     }
                 custodian_at_fault.update(_payload_holders(final))
-                ok, note = fire_step(driver, step, case_dir)
+                ok, note = fire_step(driver, step, case_dir, recorder=recorder)
+                if do["action"] == "stop_truth_collector" and ok:
+                    record.update(truth_gap_recorded=True, truth_gap_detail=note)
                 record["steps_fired"].append({"note": note, "ok": ok})
                 _say(f"    {case}: step fired -- {note}")
                 if not ok:
@@ -1636,6 +1672,10 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                 f"the restart: {accounted}" + (f"; NOT ACCOUNTED FOR {unnoticed}" if unnoticed
                                                else ""))
 
+        if record.get("truth_gap_recorded"):
+            from fleet_core.stage2_capabilities import truth_absence_is_reported
+            behaviour.append(truth_absence_is_reported(record).ok and
+                             record["safety_outcome"] == "UNKNOWN")
         record["expected_behavior_outcome"] = (
             "PASS" if behaviour and all(behaviour) else
             "NOT_RUN" if not behaviour else "FAIL")

@@ -901,6 +901,8 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
         worst_gap_s=round(max(gaps), 3) if gaps else None,
     ))
 
+    if (case_dir / "truth-gap.json").exists():
+        checks.append(_check("truth_interrupted", NOT_RUN, "recorder stopped before end of run"))
     blocking = [c for c in checks if c.get("kind") != "caveat"]
     failed = [c["check"] for c in blocking if c["verdict"] == FAIL]
     not_run = [c["check"] for c in blocking if c["verdict"] == NOT_RUN]

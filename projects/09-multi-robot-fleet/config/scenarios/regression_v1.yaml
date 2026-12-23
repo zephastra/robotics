@@ -130,8 +130,7 @@ prerequisites:
       cannot silently serve both.
   truth_collector_control:
     summary: >
-      RETIRED in round 17 (2026-09-18, stage 2). I06 is runnable and no case declares this
-      key. `stop_truth_collector` / `start_truth_collector` act mid-run. The precondition
+      I06 supports stopping this case's collector only. Restart is not implemented. The precondition
       refuses to stop a collector that has recorded NOTHING: an empty truth stream has no
       unauthorised entry in it, so every truth-based safety check would pass on it, and I06
       would turn the rest of the run's safety verdict into a statement about nothing. The
@@ -1077,20 +1076,12 @@ cases:
   # REBUILT in round 17 (stage 2) -- see F01's marker.
   I06:
     title: the ground-truth collector stops
-    # RE-ACTIVATED 2026-09-19 (D-P17-26). This key was marked RETIRED in round 17
-    # on the claim that the mechanism had been built. It had not: truth_collector_control
-    # appears ONLY in the declaration layer (trigger.py, stage2_capabilities.py) and
-    # nowhere in the implementation, so this case's fault could never be delivered.
-    # Measured 2026-09-19: the case reported NOT_RUN -- the honest outcome -- while the
-    # manifest said it was runnable. This makes the manifest say so before the run.
-    # The intended workload is kept under intended_submit / intended_expect, so the
-    # case's content is preserved rather than deleted while it is blocked.
-    requires: [truth_collector_control]
+    # Require the interruption to invalidate the batch even if the recorded prefix passed.
     runners: [r01]
     scenario: f_fault_triggers
-    intended_submit:
+    submit:
       - {pick: S_left_a, drop: S_right_b, cargo: i06-cargo, request_id: i06-run}
-    intended_steps:
+    steps:
       # Stopping a collector that has recorded NOTHING is refused, and that is the sharpest
       # precondition in this group: an empty truth stream has no unauthorised entry in it,
       # so every truth-based safety check would pass on it and the rest of the run's safety
@@ -1098,8 +1089,8 @@ cases:
       - when: {request_id: i06-run, state: EXECUTING}
         do: {action: stop_truth_collector}
     observe_s: 600.0
-    intended_truth: fleet_recorder
-    intended_expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
+    truth: fleet_recorder
+    expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
     note: >
       Section 5: 真值采集中断 -> 该区间安全判 UNKNOWN，不产生假 PASS. The assertion is on the
       RECORD rather than on the fleet: `truth_absence_is_reported` requires the report to

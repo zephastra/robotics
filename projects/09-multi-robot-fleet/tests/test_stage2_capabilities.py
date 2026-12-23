@@ -585,7 +585,6 @@ EXPECTED_BLOCKED = {
     'F03': ['pad_occupation_by_crossing'],
     'F10': ['permit_renewal_interrupt'],
     'I03': ['batch_driver_extended'],
-    'I06': ['truth_collector_control'],
     'I07': ['db_fault_injection'],
     'I08': ['batch_driver_extended'],
 }
@@ -625,6 +624,7 @@ def test_the_blocked_cases_are_exactly_the_registered_set():
                 f"a case somebody forgot")
     assert still == EXPECTED_BLOCKED, (
         f"the blocked set changed: {still}")
+    assert data["cases"]["I06"]["steps"][0]["do"]["action"] == "stop_truth_collector"
 
 
 def test_every_prerequisite_key_is_declared():

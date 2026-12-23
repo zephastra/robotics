@@ -1,5 +1,7 @@
 # 008 — 语言指令与受约束的人形机器人技能执行
 
+> [实验归档说明](docs/ARCHIVE.md) · 已暂停主动开发，真实 LLM 和稳定多目标搬运未验收。
+
 > **实验性开发快照；不是完整 LLM 系统或稳定多目标搬运。**
 > 2026-09-18 发布范围见 [发布核对](docs/RELEASE_AUDIT.md)。
 > [实施历史](docs/IMPLEMENTATION_STATUS.md) 包含过时结论；[总体计划](docs/MASTER_PLAN.md) 是目标，不是完成证明。
