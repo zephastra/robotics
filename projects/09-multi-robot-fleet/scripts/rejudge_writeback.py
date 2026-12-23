@@ -96,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f'  {label}: unreadable summary ({exc})')
             continue
 
+        if record.get("case") == "I08" or "second_recording" in record:
+            print(f"  {label}: dual-run verdict preserved; single-run rejudge is insufficient")
+            continue
         judged = judge_case(case_dir, cfg, spawns)
         outcome, why = batch.safety_from_judgement(judged)
 

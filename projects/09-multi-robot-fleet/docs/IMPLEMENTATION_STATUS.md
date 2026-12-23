@@ -1,5 +1,13 @@
 # 009 实现状态（IMPLEMENTATION_STATUS.md）
 
+## 2026-12-07 续 · I08 已执行，安全未验收
+
+WSL 实验 ID 取机器生成值。bash scripts/test_core.sh 933 通过，pytest 0。原 I08 干跑为阻塞。新增双轮隔离、故障进程归属检查和反例。复现用下方 I06 命令，将 I06 改为 I08、GZ_PARTITION 改为 zephastra009i08。
+
+gazebo_nav2 实际步进，reports/batch_20261223T093047Z/I08/summary.json SHA256 b807918f3b84e764b7b2b2d9930ad5517c3cf7cfb50bdeaa70c7f4d243a58def。首轮执行中止，按中断标记 NEEDS_ATTENTION，非任务服务主动上报。第二轮新库、无继承任务或许可，epoch 1169069912 → 796436888，行为 PASS。两轮各收到 460 / 420 条真值，均不足以判定通道安全，UNKNOWN，程序报告 exit 5。未改阈值。单轮重判工具随后增加跳过双轮的保护，未写回历史报告。
+
+scripts/batch.py SHA256 a805860620978db35311e88928cfbcaf1b13f27ab083e55ecc774ed57f37c880，清单 d93474ea915f9b896fb9523740c50f8d00a332f8bc748e7cb6ef7b34580e9bce。干跑 34/38 可调度，非通过数。待做 F10 / F03、I03 / I07、实际全矩阵和独立复现。新进程归属检查尚未在 kill/restart 故障例实测。
+
 ## 2026-12-07 重启核对 · P7 矩阵仍未完成
 
 - 以本节为准，下面各节保留旧阶段记录。WSL 报告目录使用机器生成时间，和会话日期有偏差，按原始 ID 定位。

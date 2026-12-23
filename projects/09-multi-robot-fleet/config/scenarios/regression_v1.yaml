@@ -1139,28 +1139,19 @@ cases:
   # REBUILT in round 17 (stage 2) -- see F01's marker.
   I08:
     title: terminate this run, then start another
-    # RE-ACTIVATED 2026-09-19 (D-P17-26). This key was marked RETIRED in round 17
-    # on the claim that the mechanism had been built. It had not: batch_driver_extended
-    # appears ONLY in the declaration layer (trigger.py, stage2_capabilities.py) and
-    # nowhere in the implementation, so this case's fault could never be delivered.
-    # Measured 2026-09-19: the case reported NOT_RUN -- the honest outcome -- while the
-    # manifest said it was runnable. This makes the manifest say so before the run.
-    # The intended workload is kept under intended_submit / intended_expect, so the
-    # case's content is preserved rather than deleted while it is blocked.
-    requires: [batch_driver_extended]
     runners: [r01]
     scenario: f_fault_triggers
-    intended_submit:
+    submit:
       - {pick: S_left_a, drop: S_left_b, cargo: i08-cargo, request_id: i08-run}
-    intended_steps:
+    steps:
       # The second run gets its OWN directory. Two runs sharing one would let the second
       # inherit the first's recordings, and the state that leaked is indistinguishable from
       # the state that was rebuilt -- `terminate_precondition` refuses it for that reason.
       - when: {request_id: i08-run, state: EXECUTING}
         do: {action: terminate_run, second_run_dir: i08_second}
     observe_s: 900.0
-    intended_truth: fleet_recorder
-    intended_expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
+    truth: fleet_recorder
+    expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
     note: >
       Section 6: 终止当前轮次并重启另一轮 -> 状态可重建、无残留. `TerminateOutcome.verdict`
       compares the two epochs and refuses a match -- the same epoch means the process was

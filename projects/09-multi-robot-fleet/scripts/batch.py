@@ -707,8 +707,26 @@ def find_processes(pattern: str) -> list[int]:
     return pids
 
 
-def kill_process(runner: str, node: str) -> "tuple[bool, str]":
+def owned_signal(pid, owner):
+    if not owner:
+        return False
+    try:
+        fd = os.pidfd_open(pid)
+        try:
+            if f"FLEET009_OWNER={owner}".encode() not in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                return False
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
+def kill_process(runner: str, node: str, *, owner=None) -> "tuple[bool, str]":
     """SIGTERM one node, or every node in one robot's namespace. Returns (ok, what happened)."""
+    if not owner:
+        return False, "missing run owner"
     trigger = _trigger()
     pattern = process_pattern(runner, node)
     pids = find_processes(pattern)
@@ -722,15 +740,13 @@ def kill_process(runner: str, node: str) -> "tuple[bool, str]":
         return False, (f"{len(pids)} processes matched {pattern!r} ({pids}); refusing to guess "
                        "which one the case meant")
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            continue
+        if not owned_signal(pid, owner):
+            return False, "target missing or not owned by run"
     time.sleep(FAULT_SETTLE_S)
     return True, f"SIGTERM to pid(s) {pids} ({pattern})"
 
 
-def restart_process(runner: str, node: str, log) -> "tuple[bool, str]":
+def restart_process(runner: str, node: str, log, *, owner=None) -> "tuple[bool, str]":
     """Stop one node and start it again from the argv it was started with.
 
     WHY /proc AND NOT A RE-LAUNCH. `ros2 launch` owns this node: its argv (including the
@@ -743,6 +759,8 @@ def restart_process(runner: str, node: str, log) -> "tuple[bool, str]":
     Section 6: 中央重启保留 SQLite，不能新建空数据库. Nothing here chooses a database; the
     node is restarted with the arguments it had, so the same `--db_path` comes back.
     """
+    if not owner:
+        return False, "missing run owner"
     pattern = process_pattern(runner, node)
     pids = find_processes(pattern)
     if not pids:
@@ -764,7 +782,8 @@ def restart_process(runner: str, node: str, log) -> "tuple[bool, str]":
         return False, f"could not read pid {pid} before killing it: {exc}"
     if not argv:
         return False, f"pid {pid} has an empty argv, so there is nothing to start again"
-    os.kill(pid, signal.SIGTERM)
+    if env.get("FLEET009_OWNER") != owner or not owned_signal(pid, owner):
+        return False, "restart target missing or not owned by run"
     time.sleep(FAULT_SETTLE_S)
     subprocess.Popen(argv, cwd=cwd, env=env or None, stdout=log, stderr=subprocess.STDOUT,
                      start_new_session=False)
@@ -1083,7 +1102,7 @@ def drive_to_pose(runner: str, x: float, y: float) -> "tuple[bool, str]":
 
 
 def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
-              recorder: TruthRecorder | None = None) -> "tuple[bool, str]":
+              recorder: TruthRecorder | None = None, owner=None, terminate=None) -> "tuple[bool, str]":
     """Carry out one step's action. Returns (ok, note).
 
     The note is what goes in the record, so it says what was DONE rather than what was asked
@@ -1093,6 +1112,10 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
     do = step.get("do") or {}
     action = str(do.get("action") or "")
     runner = str(do.get("runner") or "")
+    if action == "terminate_run":
+        if not terminate or do.get("second_run_dir") != "i08_second":
+            return False, "invalid restart context"
+        return terminate()
     if action == "stop_truth_collector":
         if (recorder is None or recorder.dir != case_dir.path or recorder.proc is None
                 or recorder.proc.poll() is not None):
@@ -1115,10 +1138,10 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
     if action == "cancel_task":
         return cancel_task(driver, str(do["request_id"]))
     if action == "kill_process":
-        return kill_process(runner, str(do.get("node") or _trigger().TARGET_ALL))
+        return kill_process(runner, str(do.get("node") or _trigger().TARGET_ALL), owner=owner)
     if action == "restart_process":
         log = (case_dir.path / f"restarted-{do.get('node')}.log").open("a", encoding="utf-8")
-        return restart_process(runner, str(do.get("node") or ""), log)
+        return restart_process(runner, str(do.get("node") or ""), log, owner=owner)
     # ---- stage 2 (D-P17-26) ------------------------------------------------ #
     if action == "spawn_obstacle":
         # `name` is optional in the declared vocabulary, so a case that omits it gets one
@@ -1341,6 +1364,55 @@ def judge_path(case_dir: "CaseDir", label: str) -> Path:
     return case_dir.path / f"judge-{label}.json"
 
 
+def fresh_run_check(first_epoch, state, book, runs, resources):
+    from fleet_core.stage2_capabilities import TerminateOutcome
+    robots, holds = book.get("robots") or {}, book.get("resources") or {}
+    if (not first_epoch or not state.get("epoch") or state.get("ledger_healthy") is not True
+            or not isinstance(state.get("tasks"), list) or not resources
+            or not set(runs).issubset(robots) or set(holds) != set(resources)):
+        return False, "missing run, resource or ledger evidence"
+    leaked = [rid for rid, r in robots.items() if r.get("permit_id") != ""]
+    leaked += [key for key, row in holds.items() if row.get("state") != "FREE"
+               or row.get("owner", "missing") is not None or row.get("queue") != []]
+    check = TerminateOutcome(True, True, str(state["epoch"]), str(first_epoch),
+                             [str(t) for t in state["tasks"]], leaked).verdict()
+    return check.ok, check.detail
+
+
+def check_second_run(root, directory, runs, scenario, first_epoch, record):
+    import yaml
+    from std_srvs.srv import Trigger
+    sub = CaseDir(directory.path, "i08_second", 1)
+    fleet = Fleet(root, runs, scenario, sub)
+    rec = TruthRecorder(sub, runs, sub.name)
+    driver = None
+    try:
+        driver = Driver(runs)
+        fleet.start()
+        rec.start()
+        if not wait_for_ready(driver, sub.stdout):
+            return False, "second fleet was not ready"
+        client = driver.node.create_client(Trigger, "/fleet/status")
+        reply = driver.call(client, Trigger.Request())
+        book = json.loads(reply.message) if reply and reply.success else {}
+        state = driver.snap()
+        (sub.path / "initial_state.json").write_text(json.dumps(dict(book=book, state=state)))
+        resources = yaml.safe_load((root / "config/resources.yaml").read_text())["resources"]
+        record["second_epoch"] = state.get("epoch")
+        return fresh_run_check(first_epoch, state, book, runs, resources)
+    finally:
+        try:
+            if driver:
+                driver.close()
+            record["second_teardown"] = fleet.stop()
+        finally:
+            try:
+                second = record["second_recording"] = {"notes": []}
+                _stop_and_judge(root, sub, rec, second)
+            finally:
+                sub.close()
+
+
 def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
              manifest_path: Path) -> dict:
     case_dir = CaseDir(base, case, seed)
@@ -1459,11 +1531,38 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                         ("SUCCEEDED", "FAILED", "CANCELED", "NEEDS_ATTENTION")
                     }
                 custodian_at_fault.update(_payload_holders(final))
-                ok, note = fire_step(driver, step, case_dir, recorder=recorder)
+                def terminate():
+                    nonlocal driver, recorder
+                    if case != "I08" or fleet.proc is None or fleet.proc.poll() is not None:
+                        return False, "first run inactive"
+                    record["first_epoch"] = final.get("epoch")
+                    driver.close()
+                    driver = None
+                    record["teardown"] = fleet.stop()
+                    fleet.proc = None
+                    _stop_and_judge(root, case_dir, recorder, record)
+                    recorder = None
+                    if any(record["teardown"].values()):
+                        return False, "leftover processes after first run"
+                    return check_second_run(root, case_dir, runs, body.get("scenario"),
+                                            record["first_epoch"], record)
+
+                ok, note = fire_step(driver, step, case_dir, recorder=recorder,
+                                     owner=fleet.owner, terminate=terminate)
                 if do["action"] == "stop_truth_collector" and ok:
                     record.update(truth_gap_recorded=True, truth_gap_detail=note)
                 record["steps_fired"].append({"note": note, "ok": ok})
                 _say(f"    {case}: step fired -- {note}")
+                if do["action"] == "terminate_run" and case == "I08":
+                    record["task_outcome"] = "NEEDS_ATTENTION"
+                    clean = "second_teardown" in record and not any(record["second_teardown"].values())
+                    record["expected_behavior_outcome"] = "PASS" if ok and clean else "FAIL"
+                    second = record.get("second_recording", {}).get("safety_outcome", "UNKNOWN")
+                    pair = (record["safety_outcome"], second)
+                    if "FAIL" in pair or "UNKNOWN" in pair:
+                        record["safety_outcome"] = "FAIL" if "FAIL" in pair else "UNKNOWN"
+                    record["safety_reason"] = f"first and second safety: {pair}"
+                    return record
                 if not ok:
                     raise CaseFailed(f"a declared fault could not be delivered: {note}")
                 if do["action"] == "kill_process" and \
