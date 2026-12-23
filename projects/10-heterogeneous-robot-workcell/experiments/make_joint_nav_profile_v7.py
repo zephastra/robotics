@@ -23,6 +23,14 @@ from make_map_n import pgm_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
 WORLD = ROOT / 'assets/world_p5_candidate_v7_hinged_retainer.xml'
+# v10 = the renamed low-clamp lineage (world_p5_candidate_v9_lowclamp.xml);
+# scan-plane 2D identity vs v7 verified IDENTICAL 13/13 (nav_identity_check, 2026-10-12)
+WORLDS = {'v7': WORLD,
+          'v10': ROOT / 'assets/world_p5_candidate_v9_lowclamp.xml',
+          'v11': ROOT / 'assets/world_p5_candidate_v9_lowclamp.xml',  # v11 = same lineage file, cup fixture (hash-bound)
+          'v12': ROOT / 'assets/world_p5_candidate_v12_eastclamp.xml'}  # v12 = east clamp (+0.12 m) + extended arm, same lineage
+def world_for(tag):
+    return WORLDS[tag]
 OLD_PARAMS = ROOT / 'config/nav2_joint_world_v5.yaml'
 OLD_CFG = ROOT / 'config/n_probe.yaml'
 POSTURE = {'c_deck_slide': [-.01, .01], 'c_deck_slide_y': [-.01, .01],
@@ -123,7 +131,9 @@ def cargo_envelope(model, data):
                 world_aabb=[[float(x) for x in lo_all], [float(x) for x in hi_all]])
 
 
-def generate():
+def generate(tag='v7'):
+    world_path = world_for(tag)
+    world_name = world_path.name
     model = mujoco.MjModel.from_xml_path(str(WORLD)); data = mujoco.MjData(model)
     mujoco.mj_resetDataKeyframe(model, data, 0); mujoco.mj_forward(model, data)
     # Known spawn from the asset, never runtime localization truth.
@@ -154,9 +164,9 @@ def generate():
     if monitor['polygons'] != ['FootprintApproach'] or monitor['FootprintApproach']['footprint_topic'] != 'local_costmap/published_footprint':
         raise ValueError('unsupported collision monitor footprint binding')
     cfg = yaml.safe_load(OLD_CFG.read_text())
-    cfg['world'] = 'assets/world_p5_candidate_v7_hinged_retainer.xml'
+    cfg['world'] = 'assets/' + world_name
     cfg['sim']['realtime_factor'] = .25
-    profile = dict(scope='V7_CANDIDATE_TRANSPORT_IDENTITY_NOT_ORDER', start=start,
+    profile = dict(scope=tag.upper() + '_CANDIDATE_TRANSPORT_IDENTITY_NOT_ORDER', start=start,
                    goal=[start[0] + .6, start[1], 0.], footprint=points,
                    transport_posture=POSTURE, initialized_posture=posture_check(model, data),
                    initialized_posture_note='allowed=false at scene start is CORRECT, not a defect: shoes are OPEN at home (ctrl 1.5708) and the tray is on the band; transport posture is reached only after deck loading and shoe closing in the chain. The posture gate is a transport-time gate.',
@@ -179,10 +189,10 @@ def generate():
                    cargo_envelope=cargo_envelope(model, data),
                    map_source='INITIAL_FIXED_GEOMETRY_SURVEY_NOT_SLAM', mapped_geoms=mapped,
                    static_map_approximation='scan-height AABB, not 3D collision avoidance',
-                   world_sha256=hashlib.sha256(WORLD.read_bytes()).hexdigest(),
+                   world_sha256=hashlib.sha256(world_path.read_bytes()).hexdigest(),
                    parent_nav_params_sha256=hashlib.sha256(OLD_PARAMS.read_bytes()).hexdigest(),
                    generator_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
-    metadata = dict(image='joint_world_v7.pgm', resolution=built['resolution'], origin=[*built['origin'], 0.],
+    metadata = dict(image='joint_world_%s.pgm' % tag, resolution=built['resolution'], origin=[*built['origin'], 0.],
                     negate=0, occupied_thresh=.65, free_thresh=.196)
     profile_bytes = (json.dumps(profile, indent=2) + '\n').encode()
     # Loaded-profile companion: the acceptance window is centred on the MEASURED
@@ -201,7 +211,7 @@ def generate():
     cargo_radius = float(cargo_envelope(model, data)['half_extents_m'][1])
     allowance = .0422
     y_half = cargo_radius + .125 + allowance
-    loaded = dict(scope='DECLARED_LOADED_NAV_CANDIDATE_NOT_PHYSICAL_ACCEPTANCE_V7',
+    loaded = dict(scope='DECLARED_LOADED_NAV_CANDIDATE_NOT_PHYSICAL_ACCEPTANCE_%s' % tag.upper(),
                   world_sha256=profile['world_sha256'],
                   parent_profile_sha256=hashlib.sha256(profile_bytes).hexdigest(),
                   generator_sha256=profile['generator_sha256'],
@@ -215,17 +225,20 @@ def generate():
                   runtime_gate='RGBD measured tray pose + verified quantity + ideal deck contact; NOT_WIRED',
                   retention='DECLARED_INIT_ONLY: shoes closed at scene start by the candidate probe; NOT runtime loading evidence',
                   loaded_navigation='NOT_RUN', full_order='NOT_RUN', v1_complete=False)
-    return {'assets/maps/joint_world_v7.pgm': pgm_bytes(built),
-            'assets/maps/joint_world_v7.yaml': yaml.safe_dump(metadata).encode(),
-            'config/nav2_joint_world_v7.yaml': yaml.safe_dump(params, sort_keys=False).encode(),
-            'config/joint_world_v7.yaml': yaml.safe_dump(cfg, sort_keys=False).encode(),
-            'config/joint_world_v7.profile.json': profile_bytes,
-            'config/joint_world_v7_loaded.profile.json': (json.dumps(loaded, indent=2) + '\n').encode()}
+    return {'assets/maps/joint_world_%s.pgm' % tag: pgm_bytes(built),
+            'assets/maps/joint_world_%s.yaml' % tag: yaml.safe_dump(metadata).encode(),
+            'config/nav2_joint_world_%s.yaml' % tag: yaml.safe_dump(params, sort_keys=False).encode(),
+            'config/joint_world_%s.yaml' % tag: yaml.safe_dump(cfg, sort_keys=False).encode(),
+            'config/joint_world_%s.profile.json' % tag: profile_bytes,
+            'config/joint_world_%s_loaded.profile.json' % tag: (json.dumps(loaded, indent=2) + '\n').encode()}
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('--check', action='store_true'); args = parser.parse_args()
-    files = generate(); differences = []
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--tag', choices=sorted(WORLDS), default='v7')
+    args = parser.parse_args()
+    files = generate(args.tag); differences = []
     for name, raw in files.items():
         path = ROOT / name
         if args.check:

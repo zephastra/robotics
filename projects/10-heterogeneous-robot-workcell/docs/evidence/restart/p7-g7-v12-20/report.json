@@ -1,0 +1,102 @@
+{
+  "scope": "INITIALIZED_LOAD_SHARED_WORLD_NAV2",
+  "status": "ERROR",
+  "world_sha256": "0d844ac02d57337fc8c09473da1b006450449df2b211ee086a0c4753e97b5ebf",
+  "source_sha256": "50aabcd3c78f5f127e790e8e4b7ec3a3a9beece02442b0f15131ee4bacf18912",
+  "linear_speed_candidate_mps": null,
+  "runtime_qpos_writes": 0,
+  "loaded_navigation": "NOT_RUN",
+  "full_order": "NOT_RUN",
+  "v1_complete": false,
+  "assumptions": [
+    "initialized cargo, NOT continuous H supply/arm loading",
+    "vehicle RGBD and ideal deck touch; static map prior NOT SLAM",
+    "shadows/reflections/multisampling off in camera, NOT physics",
+    "no 3D swept-volume guard; bounded short straight commissioning only",
+    "v12: rim clamps closed at scene start by declared initialization (same G1 constant -0.025), NOT runtime loading evidence",
+    "v12: world is the low-clamp lineage (v9 file name); scan-plane 2D identity vs v7 verified IDENTICAL 13/13 and map pgm byte-identical",
+    "v12: deck parked; slide stroke excluded from footprint and posture-gated",
+    "v12: rotate-to-heading disabled (corridor cannot contain in-place rotation)",
+    "v12: blue cylinder seated in the cell-2 cup fixture at scene init (option A: v11 adds 2 cup walls, 1 mm clearance, walls above CoM); NOT runtime loading evidence",
+    "v11 gentle: conservative nav2 velocity profile (retained family) on the v11 cup lineage; acceptance gates unchanged",
+    "v7 source-load: tray initialized on the source band; real source->deck transfer runs before Nav2; retainer starts OPEN",
+    "v11 G7: declared post-landing reposition (reverse-roll deck rollers to catch_kin+0.002 before the pad close); deck physics, no qpos writes; kinematic catch derivation validated vs empty-deck live close (delta 0.00000), in-run cross-check guard 10 mm",
+    "v11 G7: cargo rebalance at initialization (red_1 to tray-local y -0.056) so the 0.09 kg cargo centroid sits on the roll axis; counters the Part 24 yaw-ratchet (-58 deg) caused by the +18.7 mm centroid offset; blue stays cup-snug; vision contract judged by this run",
+    "v11 G7: engagement-micro-drive removed (run-11 catastrophic); close-loop hold-law pins the tray offset at the reposition target against the open park-recoil defect; pads land inside the grip window [catch, catch+0.038]",
+    "v11 G7: active base hold during ground phases (close + engagement wait) pins the chassis at its park position against the open park-recoil defect; wheel-rate P hold, probe-side twin of the pending production park revision",
+    "v11 G7: CLOSE_TARGET_G7 = 0.0 (flat press) for the whole source-load chain -- the -0.025 wedge preload carries a 2.5 % westward force component that slid the tray out of the grip window on the free-roller deck; flat press measured drift -3.6 mm, hold stable +-0.2 mm; G6 scene-init constant untouched",
+    "v12: east clamp (+0.120 m) + extended arm (a +0.020, b -0.010) so the R2 pad physically contacts the tray wall top (stage diag: real contact at -0.025, transport drift 2.5 mm, 1.2/0.6/2.8 N); scan-map md5 IDENTICAL to v11 (clamp not in scan plane); world hash-bound config/nav2 profile minted as v12"
+  ],
+  "loaded_profile": "joint_world_v12_loaded.profile.json",
+  "loaded_profile_sha256": "8e7a6e257e792585ff98fc01d8071e8239dd0c33c2d42b28fd80d0f2701e59c9",
+  "retainer_close_command": {
+    "target_rad": -0.025,
+    "source": "probe_g7_pair CLOSE_TARGET (recv-15 sealed chain, G1 band)",
+    "applied": "every control step via compose()"
+  },
+  "g7c_cargo_rebalance": {
+    "red_1_tray_local_m": [
+      -0.042,
+      -0.056
+    ],
+    "basis": "cargo centroid on the roll axis; Part 24 yaw-ratchet root cause; initialization phase",
+    "blue_snug_unchanged": true
+  },
+  "source_transfer_pre_support": [
+    "source_band"
+  ],
+  "source_transfer_support": [
+    "deck"
+  ],
+  "source_transfer_end_sim_s": 98.24199999995244,
+  "g7c_landing_offset_m": 1.9085,
+  "g7c_reposition": {
+    "landing_offset_m": 1.9085,
+    "catch_kin_m": 2.029,
+    "kin_faces_m": {
+      "c_retainer_-1": 6.5085,
+      "c_retainer_1": 6.5106
+    },
+    "wall_reach_m": 0.065,
+    "overlap_m": 0.022,
+    "target_m": 2.051,
+    "rest_offset_m": 2.05,
+    "roller_rate": "toward target (+-1.0)",
+    "deadline_sim_s": 40.0,
+    "end_sim_s": 116.70399999990941,
+    "basis": "declared reverse-roll; kinematic catch validated delta=0.00000 vs empty-deck live close (diag)"
+  },
+  "error": "RuntimeError: G7C_PRETRANSPORT_CLOSE_NOT_CONFIRMED qpos=[-0.029476841819867053, -0.024933255246838818] band=(-0.08, 0.05)",
+  "exception_chain": [
+    "RuntimeError: G7C_PRETRANSPORT_CLOSE_NOT_CONFIRMED qpos=[-0.029476841819867053, -0.024933255246838818] band=(-0.08, 0.05)"
+  ],
+  "exception_traceback": "Traceback (most recent call last):\n  File \"/home/ziling/projects/010_heterogeneous_robot_workcell/experiments/probe_vehicle_nav2.py\", line 599, in main\n    raise RuntimeError('G7C_PRETRANSPORT_CLOSE_NOT_CONFIRMED qpos=%r band=%r'\nRuntimeError: G7C_PRETRANSPORT_CLOSE_NOT_CONFIRMED qpos=[-0.029476841819867053, -0.024933255246838818] band=(-0.08, 0.05)\n",
+  "commissioning_result": "FAIL",
+  "processes": {
+    "worker": {
+      "stop": "never started"
+    },
+    "bridge": {
+      "stop": "never started"
+    }
+  },
+  "wall_s": 443.403402615,
+  "timing_peaks_wall_s": {},
+  "truth_judge_only": [],
+  "stopping_at_sim_s": null,
+  "sensor_frames": [],
+  "simulation_frozen": null,
+  "deck_support_judge_only": {
+    "samples": 0,
+    "episodes": [],
+    "completed_episodes": 0,
+    "last_sample_sim_s": null,
+    "permission_output": false,
+    "first_missing": null,
+    "max_gap_record": null,
+    "instrument": "cached_solver_state_2ms",
+    "timing": "post-mj_step contacts/transforms labelled time minus timestep",
+    "distance": "episodes use analytic plane clearance; raw convex distance separately preserved/unqualified",
+    "scope": "JUDGE_ONLY; no control or acceptance threshold changes"
+  }
+}

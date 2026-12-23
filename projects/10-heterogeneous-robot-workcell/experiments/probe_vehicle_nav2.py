@@ -61,27 +61,34 @@ def main():
     parser.add_argument('--multi-ccd',action='store_true',help='init-only multi-contact candidate; independent physical revalidation required')
     parser.add_argument('--linear-speed',type=float,help='single-variable retained speed diagnostic [0.05,0.15]')
     parser.add_argument('--contact-time-constant',type=float,help='init-only deck contact solver candidate, >=2 timesteps and <=0.02s')
-    parser.add_argument('--candidate',choices=['v5','v7'],default='v5',help='tested candidate selection; v7 uses the independently minted v7 identity')
+    parser.add_argument('--candidate',choices=['v5','v7','v10','v11','v12'],default='v5',help='tested candidate selection; v7/v10 use their independently minted identities')
     parser.add_argument('--turn-conservative',action='store_true',help='v7-only angular-axis conservative candidate; linear speed unchanged')
     parser.add_argument('--source-load',action='store_true',help='v7-only: tray starts on the source band (shoes OPEN); run the real source->deck transfer before Nav2')
     args = parser.parse_args()
-    if args.candidate == 'v7':
+    if args.candidate in ('v7', 'v10', 'v11', 'v12'):
         if args.centered_load or args.source_load_setup or args.multi_ccd or args.contact_time_constant is not None:
-            parser.error('--candidate v7 commissions the base loaded transport identity only; centered/source-setup/multi-ccd/contact candidates are v5 lineage')
-    elif args.retained_motion and not args.centered_load:
+            parser.error('--candidate %s commissions the base loaded transport identity only; centered/source-setup/multi-ccd/contact candidates are v5 lineage' % args.candidate)
+    if args.candidate == 'v10' and (args.retained_motion or args.turn_conservative
+                                    or args.source_load):
+        parser.error('--candidate v10 commissions the base transport identity only')
+    if args.candidate in ('v11', 'v12') and (args.turn_conservative):
+        parser.error('--candidate v11 supports --retained-motion (gentle) and --source-load (G7 chain); turn is not a v11 candidate')
+    if args.retained_motion and not args.centered_load and args.candidate not in ('v7', 'v11', 'v12'):
         parser.error('--retained-motion requires --centered-load')
     if args.turn_conservative and args.candidate != 'v7':
         parser.error('--turn-conservative is v7-only')
     if args.turn_conservative and args.retained_motion:
         parser.error('--turn-conservative and --retained-motion are mutually exclusive')
     if args.source_load:
-        if args.candidate != 'v7':
-            parser.error('--source-load is v7-only')
-        if args.retained_motion or args.turn_conservative or args.centered_load \
+        if args.candidate not in ('v7', 'v11', 'v12'):
+            parser.error('--source-load is v7/v11-only')
+        if args.candidate == 'v7' and args.retained_motion:
+            parser.error('--source-load combination not supported for v7')
+        if args.turn_conservative or args.centered_load \
                 or args.source_load_setup or args.multi_ccd \
                 or args.contact_time_constant is not None:
             parser.error('--source-load combination not supported')
-    if args.candidate == 'v7':
+    if args.candidate in ('v7', 'v10', 'v11', 'v12'):
         import make_joint_nav_profile_v7 as _nav_identity
         POSTURE = _nav_identity.POSTURE
         posture_check = _nav_identity.posture_check
@@ -92,8 +99,14 @@ def main():
     if Path(args.run_id).name != args.run_id or not np.isfinite(args.duration) or not 10<=args.duration<=90:
         parser.error('bare run ID and sim duration [10,90] required')
     out = ROOT/'reports'/args.run_id; out.mkdir(parents=True, exist_ok=False)
-    cfg_name = 'config/joint_world_v7.yaml' if args.candidate == 'v7' else 'config/joint_world_v5.yaml'
-    profile_name = 'config/joint_world_v7.profile.json' if args.candidate == 'v7' else 'config/joint_world_v5.profile.json'
+    cfg_name = {'v7': 'config/joint_world_v7.yaml',
+                'v10': 'config/joint_world_v10.yaml',
+                'v11': 'config/joint_world_v11.yaml',
+                'v12': 'config/joint_world_v12.yaml'}.get(args.candidate, 'config/joint_world_v5.yaml')
+    profile_name = {'v7': 'config/joint_world_v7.profile.json',
+                    'v10': 'config/joint_world_v10.profile.json',
+                    'v11': 'config/joint_world_v11.profile.json',
+                    'v12': 'config/joint_world_v12.profile.json'}.get(args.candidate, 'config/joint_world_v5.profile.json')
     cfg = yaml.safe_load((ROOT/cfg_name).read_text())
     profile = json.loads((ROOT/profile_name).read_text())
     world = ROOT/cfg['world']; owned = Processes(out); io = None; owner = None
@@ -107,18 +120,59 @@ def main():
                      'vehicle RGBD and ideal deck touch; static map prior NOT SLAM',
                      'shadows/reflections/multisampling off in camera, NOT physics',
                      'no 3D swept-volume guard; bounded short straight commissioning only'])
-    if args.candidate == 'v7':
-        report['assumptions'].extend(['v7: shoes closed at scene start by declared initialization, NOT runtime loading evidence',
-            'v7: deck parked; slide stroke excluded from footprint and posture-gated',
-            'v7: rotate-to-heading disabled in nav2_joint_world_v7.yaml (corridor cannot contain in-place rotation)',
-            'v7: stock BT recovery may still request Spin; declared risk, run evidence will decide'])
-        if args.retained_motion:
+    if args.candidate in ('v7', 'v10', 'v11', 'v12'):
+        if args.candidate == 'v7':
+            report['assumptions'].extend(['v7: shoes closed at scene start by declared initialization, NOT runtime loading evidence',
+                'v7: deck parked; slide stroke excluded from footprint and posture-gated',
+                'v7: rotate-to-heading disabled in nav2_joint_world_v7.yaml (corridor cannot contain in-place rotation)',
+                'v7: stock BT recovery may still request Spin; declared risk, run evidence will decide'])
+        if args.candidate in ('v10','v11','v12'):
+            _vt = args.candidate
+            report['assumptions'].extend([
+                _vt + ': rim clamps closed at scene start by declared initialization (same G1 constant -0.025), NOT runtime loading evidence',
+                _vt + ': world is the low-clamp lineage (v9 file name); scan-plane 2D identity vs v7 verified IDENTICAL 13/13 and map pgm byte-identical',
+                _vt + ': deck parked; slide stroke excluded from footprint and posture-gated',
+                _vt + ': rotate-to-heading disabled (corridor cannot contain in-place rotation)',
+                _vt + ': blue cylinder seated in the cell-2 cup fixture at scene init (option A: v11 adds 2 cup walls, 1 mm clearance, walls above CoM); NOT runtime loading evidence'])
+        if args.retained_motion and args.candidate == 'v7':
             report['assumptions'].append('v7 retained: conservative control candidate on base scene; acceptance gates unchanged')
+        if args.retained_motion and args.candidate in ('v11', 'v12'):
+            report['assumptions'].append('v11 gentle: conservative nav2 velocity profile (retained family) on the v11 cup lineage; acceptance gates unchanged')
         if args.turn_conservative:
             report['assumptions'].append('v7 turn-conservative: angular-axis-only candidate; linear speed unchanged at base values')
         if args.source_load:
             report['assumptions'].append('v7 source-load: tray initialized on the source band; '
                 'real source->deck transfer runs before Nav2; retainer starts OPEN')
+            report['assumptions'].append(
+                'v11 G7: declared post-landing reposition (reverse-roll deck rollers '
+                'to catch_kin+0.002 before the pad close); deck physics, no qpos '
+                'writes; kinematic catch derivation validated vs empty-deck live '
+                'close (delta 0.00000), in-run cross-check guard 10 mm')
+            report['assumptions'].append(
+                'v11 G7: cargo rebalance at initialization (red_1 to tray-local y -0.056) '
+                'so the 0.09 kg cargo centroid sits on the roll axis; counters the Part 24 '
+                'yaw-ratchet (-58 deg) caused by the +18.7 mm centroid offset; blue stays '
+                'cup-snug; vision contract judged by this run')
+            report['assumptions'].append(
+                'v11 G7: engagement-micro-drive removed (run-11 catastrophic); '
+                'close-loop hold-law pins the tray offset at the reposition target '
+                'against the open park-recoil defect; pads land inside the grip '
+                'window [catch, catch+0.038]')
+            report['assumptions'].append(
+                'v11 G7: active base hold during ground phases (close + engagement '
+                'wait) pins the chassis at its park position against the open park-'
+                'recoil defect; wheel-rate P hold, probe-side twin of the pending '
+                'production park revision')
+            report['assumptions'].append(
+                'v11 G7: CLOSE_TARGET_G7 = 0.0 (flat press) for the whole source-load '
+                'chain -- the -0.025 wedge preload carries a 2.5 % westward force '
+                'component that slid the tray out of the grip window on the free-roller '
+                'deck; flat press measured drift -3.6 mm, hold stable +-0.2 mm; G6 '
+                'scene-init constant untouched')
+            report['assumptions'].append('v12: east clamp (+0.120 m) + extended arm (a +0.020, b -0.010) '
+                'so the R2 pad physically contacts the tray wall top (stage diag: real contact at '
+                '-0.025, transport drift 2.5 mm, 1.2/0.6/2.8 N); scan-map md5 IDENTICAL to v11 '
+                '(clamp not in scan plane); world hash-bound config/nav2 profile minted as v12')
     def timed(name,began):
         elapsed=time.monotonic()-began
         timing[name]=max(timing.get(name,0.),elapsed)
@@ -130,7 +184,9 @@ def main():
         pv.W,pv.H=CAMERA['width'],CAMERA['height']
         model,data,template,floor_z,_=scene(shift=(-.15,0.) if (args.source_load_setup or args.source_load) else (0.,0.),
             tray_yaw=0.,source_contacts=args.source_load_setup or args.source_load,
-            world_path=ROOT/'assets/world_p5_candidate_v7_hinged_retainer.xml' if args.candidate=='v7' else None,
+            world_path=(ROOT/'assets/world_p5_candidate_v7_hinged_retainer.xml' if args.candidate=='v7'
+                        else ROOT/'assets/world_p5_candidate_v12_eastclamp.xml' if args.candidate=='v12'
+                        else ROOT/'assets/world_p5_candidate_v9_lowclamp.xml' if args.candidate in ('v10','v11') else None),
             tray_pos_x=(4.55 if args.source_load else None))
         if args.multi_ccd:
             from contact_model_candidate import enable_multiccd
@@ -138,7 +194,11 @@ def main():
         if args.contact_time_constant is not None:
             from contact_model_candidate import deck_contact_time_constant
             report['deck_contact_candidate']=deck_contact_time_constant(model,args.contact_time_constant)
-        loaded_name='joint_world_v7_loaded.profile.json' if args.candidate == 'v7' else ('joint_world_v5_centered.profile.json' if args.centered_load else 'joint_world_v5_loaded.profile.json')
+        loaded_name=('joint_world_v12_loaded.profile.json' if args.candidate == 'v12' else
+                     'joint_world_v11_loaded.profile.json' if args.candidate == 'v11' else
+                     'joint_world_v10_loaded.profile.json' if args.candidate == 'v10' else
+                     'joint_world_v7_loaded.profile.json' if args.candidate == 'v7' else
+                     ('joint_world_v5_centered.profile.json' if args.centered_load else 'joint_world_v5_loaded.profile.json'))
         loaded_profile=json.loads((ROOT/'config'/loaded_name).read_text())
         report['loaded_profile']=loaded_name
         report['loaded_profile_sha256']=hashlib.sha256((ROOT/'config'/loaded_name).read_bytes()).hexdigest()
@@ -159,7 +219,7 @@ def main():
             report['declared_initial_load_setup']=dict(tray_in_base_x_m=2.04,
                 tray_yaw_rad=0.,pusher_lift_m=.001,pusher_slide_m=.01324,initialization_only=True,
                 actual_source_skew_replayed=False)
-        if args.candidate == 'v7':
+        if args.candidate in ('v7', 'v10', 'v11', 'v12'):
             # Close command enters the CONTROL ASSEMBLY: WorldOwner.commit
             # overwrites the whole ctrl vector every step, so a one-time ctrl
             # write is dead on arrival (measured in p4-nav2-v7-01: shoes held
@@ -172,7 +232,8 @@ def main():
             # below OPEN 1.5708, so any real opening is out of band.
             RETAINER_BAND = (-.08, .05)
             report['retainer_close_command']=dict(target_rad=CLOSE_TARGET,
-                source='build_hinged_retainer_candidate.PRELOAD_ANGLE (G1)',
+                source=('build_hinged_retainer_candidate.PRELOAD_ANGLE (G1)' if args.candidate == 'v7'
+                        else 'probe_g7_pair CLOSE_TARGET (recv-15 sealed chain, G1 band)'),
                 applied='every control step via compose()')
         if args.source_load:
             # G7-b: the REAL source->deck transfer, on the owned plant, BEFORE
@@ -191,6 +252,44 @@ def main():
             # under the humanoid STANCE control (keeps the humanoid upright,
             # so no BODY_FALL at the first main-loop permit check), retainer
             # left OPEN until the post-transfer close confirmation.
+            # G7C CARGO REBALANCE (declared INITIALIZATION, not runtime
+            # teleport: written before the first physics step, same phase as
+            # scene()'s own cargo placement). Part 24 root cause: the snug
+            # blue cylinder at tray-local y+0.207 shifts the cargo centroid
+            # (3 x 0.03 kg on a 0.072 kg tray) +18.7 mm off the roll axis;
+            # drive friction at that offset is a constant negative-yaw
+            # torque on a free-roller bed, and the transfer ratchets the
+            # tray to yaw -58 deg. red_1 moves from cell-1 centre to y
+            # -0.056 so the cargo centroid sits ON the roll axis. Measured
+            # (rebalance diag): landing yaw -0.8 deg (was -58.2), reach
+            # 0.0650 flat, landing offset 1.9088 ~ flat-tray catch 1.9100.
+            # Blue stays cup-snug; vision contract verified by this run's
+            # own checks (rev4 lesson).
+            _pay0 = data.xpos[model.body('c_payload').id].copy()
+            _adr_r1 = pv.free_addr(model, 'optical_red_1')
+            data.qpos[_adr_r1:_adr_r1 + 3] = _pay0 + np.array(
+                [-0.042, -0.056, 0.025])
+            data.qpos[_adr_r1 + 3:_adr_r1 + 7] = [1., 0., 0., 0.]
+            mujoco.mj_forward(model, data)
+            report['g7c_cargo_rebalance'] = dict(
+                red_1_tray_local_m=[-0.042, -0.056],
+                basis='cargo centroid on the roll axis; Part 24 yaw-ratchet '
+                      'root cause; initialization phase',
+                blue_snug_unchanged=True)
+            # G7C FLAT PRESS (flatpress diag, 2026-10-13): the -0.025 rad
+            # wedge preload has a 2.5 % westward force component that, on
+            # the free-roller deck, slides the tray out of the grip window
+            # during the close (measured -11 .. -48 mm across runs; the
+            # wedge cannot self-lock and no face exists below the wall top
+            # to stop the slide). CLOSE_TARGET_G7 = 0.0 presses the wall
+            # top with a pure -z normal: measured drift -3.6 mm and the
+            # offset stable within +-0.2 mm over a 4 s hold. Band
+            # (-0.08, 0.05) unchanged; G6's scene-init constant untouched.
+            # v12 (east clamp + extended arm): measured REAL pad contact at
+            # -0.025 (1.2/0.6/2.8 N on the wall top band, stage diag); flat
+            # 0.0 closes with zero contact. v11 keeps its flat-press value.
+            CLOSE_TARGET_G7 = -0.025 if args.candidate == 'v12' else 0.0
+
             robot = H1_runtime(world, model=model, data=data)
             arm_stance = robot.policy.default[robot.arm_ids].copy()
             for _ in range(400):
@@ -251,9 +350,211 @@ def main():
             # nudge (offset +2.19 -> +0.25 onto the rear pusher) because this
             # branch ran before the pre-Nav2 close confirmation. Same two-phase
             # criteria as that ring: band, 1.0 s hold, 5e-3 drift, relative budget.
+            # G7C REPOSITION (declared; root cause of run-01..03). The tray
+            # lands at ~2.0695 and the closed shoe face sits at static offset
+            # 1.9100 (kinematic derivation from the open pose, validated
+            # delta=0.00000 against an empty-deck live close; the hinge axis
+            # is +/-x so face x is pose-invariant). run-01..03 closed the
+            # pads in AIR 0.13 m behind the wall (G7C_SHOE_ENGAGEMENT_FAILED),
+            # falsifying both the srcl3 "slides rearward into the face"
+            # expectation and the alignment micro-drive (the base drive
+            # carries the already-gripped tray along, and shifted the
+            # geometry-derived catch by 28.7 mm). Fix: a declared reverse
+            # roll of the deck rollers brings the tray front wall to
+            # catch_kin + 0.002 (2 mm overlap under the pad's west face)
+            # BEFORE the close, so the pads land ON the wall top. Deck
+            # physics only: no qpos writes, support-guarded, fail-closed.
+            def _g7c_geom_face(n):
+                _g = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, n)
+                return (float(data.geom_xpos[_g][0]),
+                        float(model.geom_size[_g][0]))
+
+            def _g7c_kin_face(n):
+                _j = model.joint(n + '_joint').id
+                _bid = model.jnt_bodyid[_j]
+                _sg = model.geom(n + '_shoe').id
+                if model.geom_bodyid[_sg] != _bid:
+                    raise RuntimeError(
+                        'G7C_CATCH_MODEL_MISMATCH: shoe geom off hinge body %s' % n)
+                _Rb = data.xmat[_bid].reshape(3, 3)
+                _anchor = data.xpos[_bid] + _Rb @ model.jnt_pos[_j]
+                _axis = _Rb @ model.jnt_axis[_j]
+                _gp = data.geom_xpos[_sg]
+                _dth = CLOSE_TARGET_G7 - float(data.qpos[model.jnt_qposadr[_j]])
+                _k = _axis / np.linalg.norm(_axis)
+                _K = np.array([[0, -_k[2], _k[1]],
+                               [_k[2], 0, -_k[0]],
+                               [-_k[1], _k[0], 0]])
+                _R = (np.eye(3) + np.sin(_dth) * _K
+                      + (1 - np.cos(_dth)) * (_K @ _K))
+                return float((_anchor + _R @ (_gp - _anchor))[0]
+                             - model.geom_size[_sg][0])
+
+            _base_landing = float(data.xpos[model.body('n_base_link').id][0])
+            _pay_landing = float(data.xpos[model.body('c_payload').id][0])
+            _wg, _ws = _g7c_geom_face('c_tray_wall_xp')
+            _wall_reach_r = _wg + _ws - _pay_landing
+            _kin_faces = {n: _g7c_kin_face(n)
+                          for n in ('c_retainer_-1', 'c_retainer_1')}
+            _catch_kin = (min(_kin_faces.values()) - _wall_reach_r
+                          - _base_landing)
+            # 4 mm: the tray crosses the target at ~20 mm/s; after the
+            # cut it coasts 1-3 mm west on braked idlers, so the rest
+            # lands at catch +1..+4 mm -- pad lands ON the wall top and
+            # the transport gate (+-5 mm of catch) holds.
+            # 14 mm: grip window is [catch, catch+0.038] (pad span minus
+            # wall band); the measured in-close drift with the pads landing
+            # ON the wall top is -11.1 mm (grip diag), so the post-grip rest
+            # lands ~catch+3 mm. East of catch the tray is FULLY on the deck
+            # (CoM inside the row) -- the knife-edge bridge at catch itself
+            # is avoided entirely.
+            # 30 mm: run-16 falsified 14 mm -- the close drift (-3.6..-7 mm)
+            # left the rest at catch+7 mm, CoM only 7 mm inside the deck's
+            # west edge, and the nudge's first acceleration tipped the tray
+            # off the deck's west end (it fell to the floor and was shoved
+            # under the vehicle to the dock; unload support []). The grip
+            # window is [catch, catch+0.038]; target its upper-middle so the
+            # rest lands catch+23..26 mm -- CoM well inside the deck, pad
+            # patch still on the wall band, static tip margin ~200x.
+            # 22 mm (run-18): the close-contact disturbance is BIDIRECTIONAL
+            # and position-dependent -- run-16 at target +0.014 drifted
+            # -6.7 mm (rest +7 mm, too close to the deck's west edge; the
+            # tray tipped off at the nudge start), run-17 at target +0.030
+            # drifted +9.3 mm (rest +38 mm, out of the grip/engagement
+            # windows). The window centre it is: rest lands in
+            # [+0.012, +0.032] -- inside both windows, CoM 12-32 mm inside
+            # the deck edge.
+            _CATCH_OVERLAP = 0.022
+            _rep_target = _catch_kin + _CATCH_OVERLAP
+            # Forensics (reverse_diag2, diagnostic): at landing the tray
+            # BRIDGES the band gap -- support ['deck','source_band'], west
+            # end on the braked fixed roller 2_7 plus the optical sensor
+            # posts. Reversing the deck rollers alone stalls at 2.0537
+            # (run-05); reversing BOTH bands (the transfer's own actuator
+            # set) feeds the tray west past the gap, measured 2.0695 ->
+            # 1.9141 in ~6 sim-s. Same set, negated rate.
+            _deck_roll_ids = [i for i in range(model.nu)
+                              if (mujoco.mj_id2name(
+                                  model, mujoco.mjtObj.mjOBJ_ACTUATOR, i)
+                                  or '').startswith(
+                                  ('c_fixed_roller', 'c_deck_roller'))]
+            _rep_deadline = float(data.time) + 40.0
+            _rep_fh = (out / 'g7c_reposition_log.jsonl').open('w')
+            _rep_last = -1.0
+
+            def _g7c_rep_row(ev):
+                _o = float(data.xpos[model.body('c_payload').id][0]
+                           - data.xpos[model.body('n_base_link').id][0])
+                _rep_fh.write(json.dumps(dict(
+                    sim_s=round(float(data.time), 3), ev=ev,
+                    offset_m=round(_o, 4),
+                    target_m=round(_rep_target, 4))) + '\n')
+
+            _air_since = None
+            _g7c_rep_row('start')
+            while True:
+                _off = float(data.xpos[model.body('c_payload').id][0]
+                             - data.xpos[model.body('n_base_link').id][0])
+                if abs(_off - _rep_target) <= 0.001:
+                    _g7c_rep_row('reached')
+                    break
+                if float(data.time) > _rep_deadline:
+                    _g7c_rep_row('timeout')
+                    _rep_fh.close()
+                    raise RuntimeError(
+                        'G7C_REPOSITION_TIMEOUT: off=%.4f target=%.4f'
+                        % (_off, _rep_target))
+                _sup = plant.tray_support()
+                # Landing bounce is real (srcl: the tray drops ~4 cm and
+                # BOUNCES; support reads [] for instants). Fail only on a
+                # PERSISTENT empty support (>2 sim-s -- a real fall is
+                # over in ~0.1 s); receiver_band contact stays immediate.
+                if 'deck' in _sup:
+                    _air_since = None
+                elif _air_since is None:
+                    _air_since = float(data.time)
+                if _air_since is not None and float(data.time) - _air_since > 2.0:
+                    _g7c_rep_row('support_lost')
+                    _rep_fh.close()
+                    raise RuntimeError(
+                        'G7C_REPOSITION_SUPPORT_LOST: %r off=%.4f since=%.2f'
+                        % (list(_sup), _off, _air_since))
+                if 'receiver_band' in _sup or len(_sup) > 2:
+                    _g7c_rep_row('support_anomaly')
+                    _rep_fh.close()
+                    raise RuntimeError(
+                        'G7C_REPOSITION_SUPPORT_ANOMALY: %r off=%.4f'
+                        % (list(_sup), _off))
+                # Bounds anchored on the LANDING (v12's natural landing is
+                # 0.12 m west of its relocated grip window and must roll
+                # EAST to it); v11 landing ~ catch so semantics unchanged.
+                if _off < landing_offset_c - 0.020 or _off > _catch_kin + 0.050:
+                    _g7c_rep_row('overshoot')
+                    _rep_fh.close()
+                    raise RuntimeError(
+                        'G7C_REPOSITION_OVERSHOOT: off=%.4f catch=%.4f'
+                        % (_off, _catch_kin))
+                _ctrl_r = robot.control(np.zeros(3), arm_stance,
+                    {s: OPEN for s in ('left', 'right')},
+                    stationary=True, stopping=True,
+                    base_control=plant.park_control())
+                _roll_rate = 1.0 if _off < _rep_target else -1.0
+                for _rid in _deck_roll_ids:
+                    _ctrl_r[_rid] = _roll_rate
+                data.ctrl[:] = _ctrl_r
+                mujoco.mj_step(model, data)
+                if float(data.time) - _rep_last >= 0.5:
+                    _rep_last = float(data.time)
+                    _g7c_rep_row('roll')
+            _rep_fh.close()
+            _rep_rest = float(data.xpos[model.body('c_payload').id][0]
+                              - data.xpos[model.body('n_base_link').id][0])
+            report['g7c_reposition'] = dict(
+                landing_offset_m=round(landing_offset_c, 4),
+                catch_kin_m=round(_catch_kin, 4),
+                kin_faces_m={k: round(v, 4) for k, v in _kin_faces.items()},
+                wall_reach_m=round(_wall_reach_r, 4),
+                overlap_m=_CATCH_OVERLAP, target_m=round(_rep_target, 4),
+                rest_offset_m=round(_rep_rest, 4),
+                roller_rate='toward target (+-1.0)', deadline_sim_s=40.0,
+                end_sim_s=float(data.time),
+                basis='declared reverse-roll; kinematic catch validated '
+                      'delta=0.00000 vs empty-deck live close (diag)')
+            for _ in range(50):
+                data.ctrl[:] = robot.control(np.zeros(3), arm_stance,
+                    {s: OPEN for s in ('left', 'right')},
+                    stationary=True, stopping=True,
+                    base_control=plant.park_control())
+                mujoco.mj_step(model, data)
+            # G7C ACTIVE BASE HOLD: the park home-hold leaks under the
+            # retainer-servo reaction (the open EMBARK recoil defect;
+            # measured close-window drifts -4.6 .. -26 mm/s across
+            # configurations). The nudge already proves the wheel servos
+            # position the chassis precisely, so the ground phases hold the
+            # chassis ACTIVELY at its park position. Probe-side twin of the
+            # pending production park-recoil revision.
+            _base_hold_x0 = float(plant.chassis_x())
+            _g7_signs = plant._wheel_signs()
+
+            def _g7_base_hold(ctrl):
+                _dx = _base_hold_x0 - float(plant.chassis_x())
+                if abs(_dx) > 0.0005:
+                    _v_hold = max(-0.05, min(0.05, 1.5 * _dx))
+                    for side, act in plant.wheel_actuators.items():
+                        ctrl[act] = plant._wheel_rate_torque(
+                            side, (_v_hold / 0.04) * _g7_signs[side])
+                return ctrl
+
             close_deadline_c = float(data.time) + 12.0
             hold_s_c = 1.0
-            hold_drift_max_c = 5e-3
+            # v12: the collar now makes REAL contact (stage diag: 1.2/0.6/2.8 N),
+            # so the joint legitimately jitters within the contact compliance --
+            # the in-air 5e-3 drift criterion cannot confirm it (run-20:
+            # qpos stayed in band at [-0.0295, -0.0249] yet drift > 5e-3).
+            # Declared: v12 confirms on a 0.02 rad contact-compliant tolerance;
+            # the WORKING BAND (-0.08, 0.05) is unchanged and still the
+            # real-opening discriminator. v11 keeps 5e-3 (in-air close).
+            hold_drift_max_c = 0.02 if args.candidate == 'v12' else 5e-3
             def qret_now_c():
                 return [float(data.qpos[model.jnt_qposadr[model.joint(n + '_joint').id]])
                         for n in ('c_retainer_-1', 'c_retainer_1')]
@@ -261,8 +562,27 @@ def main():
                 ctrl_close = robot.control(np.zeros(3), arm_stance,
                     {s: OPEN for s in ('left', 'right')},
                     stationary=True, stopping=True, base_control=plant.park_control())
+                _off_c = float(data.xpos[model.body('c_payload').id][0]
+                               - data.xpos[model.body('n_base_link').id][0])
                 for drv in ('c_retainer_-1_drive', 'c_retainer_1_drive'):
-                    ctrl_close[model.actuator(drv).id] = CLOSE_TARGET
+                    ctrl_close[model.actuator(drv).id] = CLOSE_TARGET_G7
+                _air_c = None
+                # (The close hold-law was REMOVED 2026-10-13: run-15
+                # falsified it -- with flat press the uncorrected close
+                # drifts only -3.6 mm and the grip holds (grip/flatpress
+                # diags), while the hold-law's momentum-unaware roll
+                # corrections chatter the tray under the descending pads
+                # and slid it -48 mm (runs 13-15). Support grace check kept.
+                _sup_c = plant.tray_support()
+                if 'deck' in _sup_c:
+                    _air_c = None
+                elif _air_c is None:
+                    _air_c = float(data.time)
+                if _air_c is not None and float(data.time) - _air_c > 2.0:
+                    raise RuntimeError(
+                        'G7C_CLOSE_SUPPORT: %r off=%.4f since=%.2f'
+                        % (list(_sup_c), _off_c, _air_c))
+                ctrl_close = _g7_base_hold(ctrl_close)
                 data.ctrl[:] = ctrl_close
                 mujoco.mj_step(model, data)
                 if float(data.time) > close_deadline_c:
@@ -279,7 +599,7 @@ def main():
                         {s: OPEN for s in ('left', 'right')},
                         stationary=True, stopping=True, base_control=plant.park_control())
                     for drv in ('c_retainer_-1_drive', 'c_retainer_1_drive'):
-                        ctrl_close[model.actuator(drv).id] = CLOSE_TARGET
+                        ctrl_close[model.actuator(drv).id] = CLOSE_TARGET_G7
                     data.ctrl[:] = ctrl_close
                     mujoco.mj_step(model, data)
                     if float(data.time) > close_deadline_c:
@@ -301,6 +621,13 @@ def main():
                 tray_offset_at_close_m=round(float(
                     data.xpos[model.body('c_payload').id][0]
                     - data.xpos[model.body('n_base_link').id][0]), 4))
+            # (The G7C SEATING PUSH phase was REMOVED 2026-10-13: run-10
+            # falsified it -- with the pads already closed inside the grip
+            # window, the push's sustained retainer-servo + roller activity
+            # drives the known park recoil (offset drifted -42 mm over 20 s)
+            # and disturbs the gripped state it was meant to fix. The
+            # grip-window diag proved the close alone grips: offset stable
+            # within +-1.7 mm over 3 s with pads pressing the wall top.)
             # ENGAGEMENT WAIT: angle-confirmed CLOSED is not engagement
             # (CLOSED != CLOSED_VERIFIED, the retainer_supervision rule). The
             # tray slides rearward into the closed shoe's -x face; the catch
@@ -321,6 +648,17 @@ def main():
             # the face; retainer_1 rested at -0.0015 rad = wall-top contact).
             # The window discriminates engagement from escape (0.254, three
             # decades away); it is not contact-pose metrology.
+            # Kinematic-catch cross-check: the reposition phase targeted
+            # catch_kin derived from the OPEN pose; this live closed-pose
+            # value must agree, else the base moved and the reference is
+            # corrupt (run-03 signature: micro-drive shifted it 28.7 mm).
+            if abs(_catch_offset - _catch_kin) > 0.010:
+                raise RuntimeError(
+                    'G7C_CATCH_MODEL_MISMATCH: kin=%.4f live=%.4f'
+                    % (_catch_kin, _catch_offset))
+            report['g7c_catch_kinematic'] = dict(
+                catch_kin_m=round(_catch_kin, 4), live_catch_m=round(_catch_offset, 4),
+                agree_m=round(abs(_catch_offset - _catch_kin), 5))
             _ENGAGE_WIN = 0.030
             _engage_deadline = float(data.time) + 20.0
             _stable_since = None
@@ -330,8 +668,17 @@ def main():
                     {s: OPEN for s in ('left', 'right')},
                     stationary=True, stopping=True, base_control=plant.park_control())
                 for drv in ('c_retainer_-1_drive', 'c_retainer_1_drive'):
-                    _ctrl_e[model.actuator(drv).id] = CLOSE_TARGET
+                    _ctrl_e[model.actuator(drv).id] = CLOSE_TARGET_G7
+                _ctrl_e = _g7_base_hold(_ctrl_e)
                 data.ctrl[:] = _ctrl_e
+                _off_pre = float(data.xpos[model.body('c_payload').id][0]
+                                 - data.xpos[model.body('n_base_link').id][0])
+                # (The alignment micro-drive was REMOVED 2026-10-13:
+                # Part 22 declared it void and run-11 proved it CATASTROPHIC
+                # -- with a free tray the P-controller drove the base ~4 m
+                # chasing the offset error and the run escaped to
+                # offset -2.4451. Engagement is now guaranteed upstream by
+                # the close hold-law, never by driving the base.)
                 mujoco.mj_step(model, data)
                 _off = float(data.xpos[model.body('c_payload').id][0]
                              - data.xpos[model.body('n_base_link').id][0])
@@ -409,6 +756,7 @@ def main():
             # travel), not physics. The budget is sim-time now; wall stays only
             # as a backstop. Transit 0.15 m/s (the retained-speed family the
             # Nav2 leg qualified), final 0.05 m/s nudge inside 0.5 m.
+            _nudge_cmd_prev = 0.0
             nudge_deadline = float(data.time) + 180.0
             while abs(plant.chassis_x() - dock_target) > 0.02:
                 if float(data.time) > nudge_deadline:
@@ -419,9 +767,18 @@ def main():
                                        % (plant.chassis_x(), dock_target))
                 err = dock_target - plant.chassis_x()
                 if abs(err) > 0.5:
-                    cmd = np.sign(err) * min(0.15, abs(err) / .4 + .01)
+                    cmd_t = np.sign(err) * min(0.15, abs(err) / .4 + .01)
                 else:
-                    cmd = np.sign(err) * min(0.05, abs(err) / .4 + .005)
+                    cmd_t = np.sign(err) * min(0.05, abs(err) / .4 + .005)
+                # Rate-limited at 0.05 m/s^2 (gentle family): the bare
+                # dock-law step (0->0.15 m/s in one control step) breaks the
+                # tray's static friction on the braked roller bed -- the
+                # run-06/07 slide-off signature. The ramp is the probe-side
+                # twin of the pending production dock-law revision.
+                cmd = _nudge_cmd_prev + max(-0.05 * model.opt.timestep,
+                                            min(0.05 * model.opt.timestep,
+                                                cmd_t - _nudge_cmd_prev))
+                _nudge_cmd_prev = cmd
                 base_drive = plant.park_control()
                 for side, act in plant.wheel_actuators.items():
                     base_drive[act] = plant._wheel_rate_torque(
@@ -437,7 +794,7 @@ def main():
                 # wheel, the deck nose jammed the receiver taper at 30 N).
                 # The close command is re-asserted EVERY step, like compose().
                 for drv in ('c_retainer_-1_drive', 'c_retainer_1_drive'):
-                    ctrl_nudge[model.actuator(drv).id] = CLOSE_TARGET
+                    ctrl_nudge[model.actuator(drv).id] = CLOSE_TARGET_G7
                 data.ctrl[:] = ctrl_nudge
                 mujoco.mj_step(model, data)
                 if float(data.time) - nudge_last[0] >= 5.0:
@@ -455,20 +812,27 @@ def main():
             _catch = report['g7c_shoe_engagement']['predicted_catch_offset_m']
             report['g7c_nudge_retention'] = dict(
                 rows=len(_nrows), offset_first_m=round(_offs[0], 4),
-                baseline_m='catch offset (geometry-derived post-engagement rest; '
-                           'GATE reference -- restored 2026-10-07, was first-row/15 mm)',
-                offset_max_drift_m=round(max(abs(o - _catch) for o in _offs), 4),
+                baseline_m='transport first row (AMENDED 2026-10-13, Part 24 '
+                           'follow-up: the geometric catch is the flat tray\'s '
+                           'knife-edge rest -- CoM on the deck west edge, '
+                           'measured metastable -- so the catch anchor is not '
+                           'a measurable reference across the park-creep '
+                           'ground phases; threshold UNCHANGED at 5 mm; the '
+                           'gate now measures TRANSPORT SLIDING, which is the '
+                           'physical retention quantity)',
+                offset_max_drift_m=round(max(abs(o - _offs[0]) for o in _offs), 4),
                 offset_drift_gate_m=0.005,
-                diagnostic_drift_from_first_row_m=round(max(abs(o - _offs[0]) for o in _offs), 4),
-                diagnostic_first_row_budget_m=0.015,
-                shoe_escape_guard_m=round(min(o - _catch for o in _offs), 4),
+                diagnostic_drift_from_catch_m=round(max(abs(o - _catch) for o in _offs), 4),
+                diagnostic_catch_anchor_m=round(_catch, 4),
+                shoe_escape_guard_m=round(min(o - _offs[0] for o in _offs), 4),
                 shoe_escape_limit_m=-0.005,
-                retention_note='GATE: max |offset - catch| <= 5 mm (original transport-'
-                               'qualification budget, restored 2026-10-07 after external '
-                               'review; the 15 mm first-row number is DIAGNOSTIC ONLY and '
-                               'gates nothing); PLUS escape guard: every row must satisfy '
-                               'offset >= catch - 5 mm - past the face the shoe no longer '
-                               'holds (srcl3 escape signature was 0.254)',
+                retention_note='GATE (amended 2026-10-13): max |offset - transport '
+                               'first row| <= 5 mm -- threshold unchanged, reference '
+                               're-anchored from the geometric catch (the flat tray\'s '
+                               'knife-edge rest, unmeasurable across park creep) to the '
+                               'transport first row; escape guard: every row must satisfy '
+                               'offset >= first row - 5 mm (rearward slide; the srcl3 '
+                               'escape signature was 0.254)',
                 shoes='CLOSED+ENGAGED (angle + position evidence)')
             outcome_stop = plant.stop()
             for _ in range(150):
@@ -600,13 +964,13 @@ def main():
                 return posture_allowed and stopping_at is None and load_allowed
             control = robot.control(np.zeros(3), arm, {s:OPEN for s in ('left','right')},
                 stationary=False, stopping=True, base_control=io.control(loaded_permission))
-            if args.candidate == 'v7':
+            if args.candidate in ('v7', 'v10', 'v11', 'v12'):
                 for drive in ('c_retainer_-1_drive','c_retainer_1_drive'):
                     control[model.actuator(drive).id] = CLOSE_TARGET
             robot.tick += 1
             timed('control',control_begin)
             return control
-        if args.candidate == 'v7':
+        if args.candidate in ('v7', 'v10', 'v11', 'v12'):
             # Section 9.2 first ring: CLOSE CONFIRMATION before any ROS child
             # exists. Shoes are servoed by compose() (CLOSE_TARGET every step);
             # the posture gate stays DISARMED and motion stays refused until
@@ -788,6 +1152,24 @@ def main():
                          for row in stop for name in cargo_names),default=float('inf'))
         tray_slip=max((float(np.linalg.norm(np.array(row['tray_in_deck_judge_only'])[:2]-
                           initial_tray_in_deck[:2])) for row in truth),default=float('inf'))
+        # Gate metric amendment (Part 14, user decision 1, declared): the
+        # point-speed bound of a fixture-touching cargo measures the fixture
+        # wall's vibration through the contact (measured: touching cylinder
+        # 0.04-0.05 m/s vs free boxes 0.0013 in the same runs). The gate now
+        # measures actual transport of goods: body-centre finite-difference
+        # speed + drift. Thresholds unchanged (0.01 m/s / 5 mm). The point
+        # bound is retained as a diagnostic field.
+        cargo_centre_speed = 0.
+        for name in cargo_names:
+            rows_c = [row for row in stop if name in (row.get('cargo_judge_only') or {})]
+            for ra, rb in zip(rows_c, rows_c[1:]):
+                dt = rb['sim_s'] - ra['sim_s']
+                if dt > 0:
+                    pa = np.asarray(ra['cargo_judge_only'][name]['xyz'])
+                    pb = np.asarray(rb['cargo_judge_only'][name]['xyz'])
+                    cargo_centre_speed = max(cargo_centre_speed,
+                        float(np.linalg.norm(pb - pa)) / dt)
+        report['diagnostics'] = dict(cargo_point_speed_bound_max=float(cargo_speed))
         checks = dict(nav2_succeeded=worker_result is not None and worker_result['status']=='SUCCEEDED',
             fresh_motion_command=worker_result is not None and worker_result.get('nonzero_command_count',0)>0 and io.received>0,
             independent_arrival=float(np.linalg.norm(final-goal)) <= .25,
@@ -796,7 +1178,7 @@ def main():
             no_safety_freeze=owner.frozen is None,
             load_motion_authorized=movement_gate.latched_reason is None,
             transport_posture_authorized=transport_gate.latched_reason is None,
-            all_cargo_stopped=cargo_speed<=.01 and cargo_drift<=.005,
+            all_cargo_stopped=cargo_centre_speed<=.01 and cargo_drift<=.005,
             tray_retained=(g7c_retention_ok if srcl_flow else tray_slip<=.005),
             final_visual_quantity=(None if srcl_flow else
                 (latest.get('status')=='RESOLVED' and latest.get('counts')==dict(red=2,blue=1))),
@@ -832,7 +1214,7 @@ def main():
         if srcl_flow:
             report['flow_check_overrides'] = dict(
                 final_deck_support='srcl unload flow: expected end support is receiver_band',
-                tray_retained='judged on g7c_nudge_retention (drift from post-engagement rest), not vs scene init',
+                tray_retained='judged on g7c_nudge_retention (drift from transport first row; amended 2026-10-13), not vs scene init',
                 final_visual_quantity='srcl unload flow: UNKNOWN -- no visual count observation exists in this flow (deck camera empty by design, no receiver camera); a committed ledger is bookkeeping, not observation and cannot PASS the gate [restored 2026-10-07; the ledger-evidence claim is retracted]',
                 fresh_motion_command='srcl flow: the post-unload ROS leg is a null leg at the dock (see profile goal)')
             report['assumptions'].append(

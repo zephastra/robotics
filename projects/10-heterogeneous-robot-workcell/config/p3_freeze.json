@@ -7,6 +7,16 @@
       "bytes": 159659
     },
     {
+      "path": "assets/world_p5_candidate_v8_clear_unload.xml",
+      "sha256": "8ce6c95828e1c1a5f0fc9163007fcb76d86a7fa315316324575c005da5ede63d",
+      "bytes": 160058
+    },
+    {
+      "path": "assets/world_p5_candidate_v9_lowclamp.xml",
+      "sha256": "5748bb6d1226111f978598e04420811ae89c4890f5f24b92cb696515b010eade",
+      "bytes": 161198
+    },
+    {
       "path": "assets/world_p5_candidate_v6_retainer.xml",
       "sha256": "d11525b76ed966110c08ebb5709542bc83a7ffc74f4655884c2f264a2ea7899b",
       "bytes": 159403
@@ -296,7 +306,7 @@
     },
     {
       "path": "experiments/probe_vehicle_rgbd.py",
-      "sha256": "9161da719b5ed093af9daa101bc8dbcdf9c3652ad180af4dc8ea3304937f9c11"
+      "sha256": "70b702bd527d3ceeaa55c18dc6a889dd9848f0bbe73bd2e2f91785a6953add6e"
     },
     {
       "path": "experiments/probe_vehicle_rgbd_motion.py",
@@ -308,7 +318,7 @@
     },
     {
       "path": "experiments/probe_vehicle_nav2.py",
-      "sha256": "74584feb7506d210d5725e394ed6ce71d08137edc3b1f17fb132a34fb643d99f"
+      "sha256": "b1e8a8051d76b827a1c1a5d40baa0ee3f80020fbac87a2c5d3498b5f040e6640"
     },
     {
       "path": "experiments/probe_loaded_clearance.py",
@@ -344,7 +354,7 @@
     },
     {
       "path": "experiments/make_joint_nav_profile_v7.py",
-      "sha256": "6321cbab2c9476e508fc44cb36201716ed15e84f02a3dbc26bd8b99ce885b77f"
+      "sha256": "16d094121ab2862d75e2e73c0ab026cc150744d2749a45210e85bb5fffe70afc"
     },
     {
       "path": "experiments/make_retained_motion_profile_v7.py",
@@ -372,11 +382,27 @@
     },
     {
       "path": "experiments/probe_g7_pair.py",
-      "sha256": "a1cf8ed48252a3e01ab1374dc3ca9bbc8749a4564eb4c70317eeb49747fe8237"
+      "sha256": "525e70a3320438ac684932ccaf5521010a83fb866023287f88eddefa09c9cbff"
+    },
+    {
+      "path": "experiments/probe_g7_recv_gap_diag.py",
+      "sha256": "72bfeb3aba64500a221d2facf6b9628d71771dea0612643aff88b04d52e394ca"
+    },
+    {
+      "path": "experiments/probe_g7_recv_fix_sweep.py",
+      "sha256": "a19b47ec69a0d3db440beceb54139b9a623cd91ae6c099830f1d97d4f679cc4d"
+    },
+    {
+      "path": "experiments/probe_g7_stall_forensic.py",
+      "sha256": "2043b7c8e7811d3128953ffa4a24ab645b72b950b6e2e4db88daf2c81da276c9"
+    },
+    {
+      "path": "experiments/probe_g8_transfer_forensic.py",
+      "sha256": "3564d2aecc52acabc76aa73ae4224914e9110f46c2b344c9b408731be4e94b22"
     },
     {
       "path": "experiments/joint_nav_worker.py",
-      "sha256": "a735121beb559b6c6dcde7e5d009650b68aa5fe1f20639a934ff5373b25e7d60"
+      "sha256": "83949a440f2205eaf21eb28d26eaa9031b734924c92d5e078a5aa87148677999"
     },
     {
       "path": "experiments/probe_joint_world_nav2.py",

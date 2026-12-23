@@ -1,0 +1,141 @@
+{
+  "scope": "INITIALIZED_LOAD_SHARED_WORLD_NAV2",
+  "status": "ERROR",
+  "world_sha256": "5748bb6d1226111f978598e04420811ae89c4890f5f24b92cb696515b010eade",
+  "source_sha256": "8c9d50a75b385f47be7e36a8e6ba6c8886c4a705e12f53dd606d19fb441fceea",
+  "linear_speed_candidate_mps": null,
+  "runtime_qpos_writes": 0,
+  "loaded_navigation": "NOT_RUN",
+  "full_order": "NOT_RUN",
+  "v1_complete": false,
+  "assumptions": [
+    "initialized cargo, NOT continuous H supply/arm loading",
+    "vehicle RGBD and ideal deck touch; static map prior NOT SLAM",
+    "shadows/reflections/multisampling off in camera, NOT physics",
+    "no 3D swept-volume guard; bounded short straight commissioning only",
+    "v11: rim clamps closed at scene start by declared initialization (same G1 constant -0.025), NOT runtime loading evidence",
+    "v11: world is the low-clamp lineage (v9 file name); scan-plane 2D identity vs v7 verified IDENTICAL 13/13 and map pgm byte-identical",
+    "v11: deck parked; slide stroke excluded from footprint and posture-gated",
+    "v11: rotate-to-heading disabled (corridor cannot contain in-place rotation)",
+    "v11: blue cylinder seated in the cell-2 cup fixture at scene init (option A: v11 adds 2 cup walls, 1 mm clearance, walls above CoM); NOT runtime loading evidence",
+    "v11 gentle: conservative nav2 velocity profile (retained family) on the v11 cup lineage; acceptance gates unchanged",
+    "v7 source-load: tray initialized on the source band; real source->deck transfer runs before Nav2; retainer starts OPEN",
+    "v11 G7: declared post-landing reposition (reverse-roll deck rollers to catch_kin+0.002 before the pad close); deck physics, no qpos writes; kinematic catch derivation validated vs empty-deck live close (delta 0.00000), in-run cross-check guard 10 mm"
+  ],
+  "loaded_profile": "joint_world_v11_loaded.profile.json",
+  "loaded_profile_sha256": "3fdccf2301af03ecf22877a35b5ec70ba3bf9775400f28f8996b6998ef708ee2",
+  "retainer_close_command": {
+    "target_rad": -0.025,
+    "source": "probe_g7_pair CLOSE_TARGET (recv-15 sealed chain, G1 band)",
+    "applied": "every control step via compose()"
+  },
+  "source_transfer_pre_support": [
+    "source_band"
+  ],
+  "source_transfer_support": [
+    "deck"
+  ],
+  "source_transfer_end_sim_s": 90.29999999997095,
+  "g7c_landing_offset_m": 2.0695,
+  "g7c_reposition": {
+    "landing_offset_m": 2.0695,
+    "catch_kin_m": 1.9386,
+    "kin_faces_m": {
+      "c_retainer_-1": 6.3887,
+      "c_retainer_1": 6.3892
+    },
+    "wall_reach_m": 0.0361,
+    "overlap_m": 0.004,
+    "target_m": 1.9426,
+    "rest_offset_m": 1.9426,
+    "roller_rate": -1.0,
+    "deadline_sim_s": 40.0,
+    "end_sim_s": 95.11999999995972,
+    "basis": "declared reverse-roll; kinematic catch validated delta=0.00000 vs empty-deck live close (diag)"
+  },
+  "g7c_pretransport_close": {
+    "confirmed_sim_s": 96.19599999995721,
+    "settle_qpos": [
+      -0.024937353146964384,
+      -0.02493767536434017
+    ],
+    "band": [
+      -0.08,
+      0.05
+    ],
+    "budget_sim_s": 107.11999999995972,
+    "hold_s": 1.0,
+    "hold_drift_max_rad": 0.005,
+    "tray_offset_at_close_m": 1.9437
+  },
+  "g7c_catch_kinematic": {
+    "catch_kin_m": 1.9386,
+    "live_catch_m": 1.94,
+    "agree_m": 0.00139
+  },
+  "g7c_shoe_engagement": {
+    "predicted_catch_offset_m": 1.94,
+    "window_m": 0.03,
+    "engaged_offset_m": 1.9441,
+    "confirmed_sim_s": 96.69999999995603,
+    "landing_offset_m": 2.0695,
+    "offset_at_close_m": 1.9437,
+    "pre_catch_slide_m": -0.1254,
+    "basis": "shoe -x face minus tray front-wall reach, live model geometry"
+  },
+  "g7c_nudge_retention": {
+    "rows": 8,
+    "offset_first_m": 1.1846,
+    "baseline_m": "catch offset (geometry-derived post-engagement rest; GATE reference -- restored 2026-10-07, was first-row/15 mm)",
+    "offset_max_drift_m": 3.8093,
+    "offset_drift_gate_m": 0.005,
+    "diagnostic_drift_from_first_row_m": 3.0539,
+    "diagnostic_first_row_budget_m": 0.015,
+    "shoe_escape_guard_m": -3.8093,
+    "shoe_escape_limit_m": -0.005,
+    "retention_note": "GATE: max |offset - catch| <= 5 mm (original transport-qualification budget, restored 2026-10-07 after external review; the 15 mm first-row number is DIAGNOSTIC ONLY and gates nothing); PLUS escape guard: every row must satisfy offset >= catch - 5 mm - past the face the shoe no longer holds (srcl3 escape signature was 0.254)",
+    "shoes": "CLOSED+ENGAGED (angle + position evidence)"
+  },
+  "g7c_dock": {
+    "chassis_x_m": 9.624202525088881,
+    "target_m": 9.643699999999999,
+    "stopped": true
+  },
+  "g7c_shoes_open_qpos": [
+    1.5706109285274519,
+    1.5706109285300465
+  ],
+  "error": "RuntimeError: G7C_UNLOAD_TIMEOUT: support [] at sim 440.47",
+  "exception_chain": [
+    "RuntimeError: G7C_UNLOAD_TIMEOUT: support [] at sim 440.47"
+  ],
+  "exception_traceback": "Traceback (most recent call last):\n  File \"/home/ziling/projects/010_heterogeneous_robot_workcell/experiments/probe_vehicle_nav2.py\", line 703, in main\n    raise RuntimeError('G7C_UNLOAD_TIMEOUT: support %r at sim %.2f'\nRuntimeError: G7C_UNLOAD_TIMEOUT: support [] at sim 440.47\n",
+  "commissioning_result": "FAIL",
+  "processes": {
+    "worker": {
+      "stop": "never started"
+    },
+    "bridge": {
+      "stop": "never started"
+    }
+  },
+  "wall_s": 1668.061083474,
+  "timing_peaks_wall_s": {},
+  "truth_judge_only": [],
+  "stopping_at_sim_s": null,
+  "sensor_frames": [],
+  "simulation_frozen": null,
+  "deck_support_judge_only": {
+    "samples": 0,
+    "episodes": [],
+    "completed_episodes": 0,
+    "last_sample_sim_s": null,
+    "permission_output": false,
+    "first_missing": null,
+    "max_gap_record": null,
+    "instrument": "cached_solver_state_2ms",
+    "timing": "post-mj_step contacts/transforms labelled time minus timestep",
+    "distance": "episodes use analytic plane clearance; raw convex distance separately preserved/unqualified",
+    "scope": "JUDGE_ONLY; no control or acceptance threshold changes"
+  }
+}

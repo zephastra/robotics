@@ -1,0 +1,234 @@
+[
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/_diag/G5_PRE_CHANGE_DECLARATION.md",
+    "sha256": "26774a3c380ca5773f1e7bf8c756b306f768691d82db92283f83d382934a21ce"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/maps/joint_world_v10.pgm",
+    "sha256": "6f780b840f05ae6e2434b67a1a6daf698e39b6aeb01999add9e5ef866303d414"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/maps/joint_world_v10.yaml",
+    "sha256": "f56dca2aa2bee03fb1b469281790bb214cc60621bffb7402ebb964d781159802"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/maps/joint_world_v11.pgm",
+    "sha256": "6f780b840f05ae6e2434b67a1a6daf698e39b6aeb01999add9e5ef866303d414"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/maps/joint_world_v11.yaml",
+    "sha256": "6a40f9428b501dc53a9f4bd1d0ef96eec94e9bfa1c3673a4bb216252e040dc92"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/maps/joint_world_v12.pgm",
+    "sha256": "6f780b840f05ae6e2434b67a1a6daf698e39b6aeb01999add9e5ef866303d414"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/maps/joint_world_v12.yaml",
+    "sha256": "033bf4550d3d788146128abf9bdc27eee605aebe00b0a17780f5f890e58c2eff"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/world_p5_candidate_v12_eastclamp.xml",
+    "sha256": "8c07d04acb1263fd778931323720e0cef3b4937bc28eceeaff5b109268d5f3bf"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/world_p5_candidate_v8_clear_unload.xml",
+    "sha256": "8ce6c95828e1c1a5f0fc9163007fcb76d86a7fa315316324575c005da5ede63d"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/assets/world_p5_candidate_v9_lowclamp.xml",
+    "sha256": "5748bb6d1226111f978598e04420811ae89c4890f5f24b92cb696515b010eade"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v10.profile.json",
+    "sha256": "edc71e2daaaf28d062924692e2ce0e8e0c9c9684be9b8fa3e207fb341f73e4cc"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v10.yaml",
+    "sha256": "fdddfc7b4fa5ec27bf4ac84e1235e97806cdc69754284c7b974dc2354efc1d2b"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v10_loaded.profile.json",
+    "sha256": "cd7deb06c1d31fa12b2e76d3024904cb9b0053549f9ae0598479bd158fb4dd7f"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v11.profile.json",
+    "sha256": "2b8e8d1aa5b5a0993ebb5122d191a1b4b612e0815dd07d9e7ad5e9377d0dc90f"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v11.yaml",
+    "sha256": "fdddfc7b4fa5ec27bf4ac84e1235e97806cdc69754284c7b974dc2354efc1d2b"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v11_loaded.profile.json",
+    "sha256": "3fdccf2301af03ecf22877a35b5ec70ba3bf9775400f28f8996b6998ef708ee2"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v12.profile.json",
+    "sha256": "041a751d988c29cadaf3b45c25d7517689a562c1325f5d9ac3976d72abe1b487"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v12.yaml",
+    "sha256": "99768116e5d76f54e39bad86b79900b5e517cf4a3885eddea5971dfea74a4975"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/joint_world_v12_loaded.profile.json",
+    "sha256": "8e7a6e257e792585ff98fc01d8071e8239dd0c33c2d42b28fd80d0f2701e59c9"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/nav2_joint_world_v10.yaml",
+    "sha256": "727435a3f8172e936bbd48bb96b3efe94862371caa2e14957bfcefe6ffabcdc3"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/nav2_joint_world_v11.yaml",
+    "sha256": "727435a3f8172e936bbd48bb96b3efe94862371caa2e14957bfcefe6ffabcdc3"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/nav2_joint_world_v11_gentle.yaml",
+    "sha256": "bbb7761fc5f4f67da1afb20b19435b0e7785c1b8d490a3bb4a0a86441ad79c71"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/nav2_joint_world_v12.yaml",
+    "sha256": "727435a3f8172e936bbd48bb96b3efe94862371caa2e14957bfcefe6ffabcdc3"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/nav2_joint_world_v12_gentle.yaml",
+    "sha256": "bbb7761fc5f4f67da1afb20b19435b0e7785c1b8d490a3bb4a0a86441ad79c71"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/config/p3_freeze.json",
+    "sha256": "b78a2b30eaaccaa98ae05cae3d68c1e905922ebde5deb362c832dca606900c52"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/TASK_BOARD.md",
+    "sha256": "cf4648860b76a38250f2b425d96c446f5f147f9a0da051073480e7e041050930"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-01/report.json",
+    "sha256": "dd58c9d7e5ea3c55e0d3870b9babbf3511d749ec917880ce69e8a9e5aea9f07e"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-02/report.json",
+    "sha256": "107af46586718f5177b3dbb60062e783ac7a53636566aa89cfa573fd102af55c"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-03/report.json",
+    "sha256": "0d45dca5567d78bf3cdd1ca630ed235b8441d1424a3bb0e7b410232b00c3a5a9"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-04/report.json",
+    "sha256": "b616bc09bbe684bde7d883eea4737ab4708b1a4c35fbb8ca1fe5e7326b96b393"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-05/report.json",
+    "sha256": "d4f62c2f588085f281a8193918db4d7fcd0514ebe43b005c4688366e7294c969"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-06/report.json",
+    "sha256": "e31ea74bdeaccc2e5e956d804d85521dedb9bbd6d5e7328dfcad95208160872b"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-07/report.json",
+    "sha256": "f3aae0deda94079c3400238fc5ec04b241f479530d3caa7b9594745a1914ffb0"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-08/report.json",
+    "sha256": "e053dd08b80378b090fd6af873a40b96cd2636075879fd79b464b6bf44f28e96"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-09/report.json",
+    "sha256": "d38641d086f06a41c1d022ecef0520cfb6836024a4c4c3eb76475605a23fda35"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-10/report.json",
+    "sha256": "260d208c2e3a560cb395f992c081503d96a8c5f73de1cb677656cde02da0f7ad"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-11/report.json",
+    "sha256": "33a74d52722f63059abab34e8f4f7d61895637a2d6ef85c20a031d6d91fb06c9"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-12/report.json",
+    "sha256": "fe95aa90591f73c14bd633bedfb4a71721a883f91c1cc53f468399700ad49f6b"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-13/report.json",
+    "sha256": "671ca0cdb4753e7593932bdf10d9d5d9135ca2ae63c6927327d166bd46c4e251"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-14/report.json",
+    "sha256": "17dc3bea2edcdd7a8e19c3c94b2902f699eb15f166bbb4257a0e150f4c4d4cd1"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-15/report.json",
+    "sha256": "64eeb9b0b4715bbbb4d7f64482e009a44d2c5c77c9417d8d826120124d94a1a8"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-16/report.json",
+    "sha256": "4c95e323b6e09e38358e3c80f4ccfeb55998a6fc70d15b590ba1ef1b2f43e46e"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-17/report.json",
+    "sha256": "a1c3daedd4f6f6b284b695f5ff421b7a8c36ca547e4c544b93300d137e531616"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v11-18/report.json",
+    "sha256": "d11ae20511ec5193dda93461547d6bb3db882f2018a6e8fbd50a4a3af81acb56"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v12-19/report.json",
+    "sha256": "62b00712ea23ea57d649ad36d05e6c67579c1dec1e9eee27e37847d0d0921029"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v12-20/report.json",
+    "sha256": "4b7922928c9cbe68338a7f139e45854e0994aeba6c8c600c64556d523829ce4a"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/docs/evidence/restart/p7-g7-v12-21/report.json",
+    "sha256": "371a642e50990873488196527ea2904c9c2f19b967e97e77c01788be38fc68ee"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/joint_nav_worker.py",
+    "sha256": "83949a440f2205eaf21eb28d26eaa9031b734924c92d5e078a5aa87148677999"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/make_joint_nav_profile_v7.py",
+    "sha256": "16d094121ab2862d75e2e73c0ab026cc150744d2749a45210e85bb5fffe70afc"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/make_p3_freeze.py",
+    "sha256": "f84cae1cf8c76f923337b87f0f4339c3426eed89b515b3f47261e9f6137ae85a"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_g7_pair.py",
+    "sha256": "525e70a3320438ac684932ccaf5521010a83fb866023287f88eddefa09c9cbff"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_g7_recv_fix_sweep.py",
+    "sha256": "a19b47ec69a0d3db440beceb54139b9a623cd91ae6c099830f1d97d4f679cc4d"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_g7_recv_gap_diag.py",
+    "sha256": "72bfeb3aba64500a221d2facf6b9628d71771dea0612643aff88b04d52e394ca"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_g7_stall_forensic.py",
+    "sha256": "2043b7c8e7811d3128953ffa4a24ab645b72b950b6e2e4db88daf2c81da276c9"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_g8_hold_forensic.py",
+    "sha256": "30f1c5d48d90cecd8626b647a712db219b2c6ea4fe003b6b4305173fc6250548"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_g8_transfer_forensic.py",
+    "sha256": "3564d2aecc52acabc76aa73ae4224914e9110f46c2b344c9b408731be4e94b22"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_vehicle_nav2.py",
+    "sha256": "b1e8a8051d76b827a1c1a5d40baa0ee3f80020fbac87a2c5d3498b5f040e6640"
+  },
+  {
+    "path": "projects/10-heterogeneous-robot-workcell/experiments/probe_vehicle_rgbd.py",
+    "sha256": "70b702bd527d3ceeaa55c18dc6a889dd9848f0bbe73bd2e2f91785a6953add6e"
+  }
+]

@@ -88,8 +88,18 @@ def scene(shift=(0., 0.), occluded=False, tray_yaw=0., source_contacts=False, wo
     # world perception algorithm and cannot be used as one.
     cosine,sine=np.cos(tray_yaw),np.sin(tray_yaw)
     rotation=np.array([[cosine,-sine,0.],[sine,cosine,0.],[0.,0.,1.]])
+    # Declared snug-pocket placement (option A, configuration-side): the blue
+    # cylinder is the only round cargo and rolled in its y-band during Nav2
+    # stop transients (run-02/03 peak 0.0390 m/s vs 0.01 bound). Seat it
+    # against the cell-2 corner: yp wall inner face 0.222, xn wall inner face
+    # -0.057, minus r=0.015. Existing tray structure as fixture; no world change.
+    SNUG_LOCAL = {'optical_blue': (-0.042, 0.207)}
     for index, name in enumerate(('optical_red_0', 'optical_red_1', 'optical_blue')):
-        xyz = tray_pos+rotation @ (cell_centre_world(template,index)-tray_pos);xyz[2]+=.025
+        if name in SNUG_LOCAL:
+            xyz = tray_pos + rotation @ np.array([SNUG_LOCAL[name][0], SNUG_LOCAL[name][1], 0.])
+            xyz[2] += .025
+        else:
+            xyz = tray_pos+rotation @ (cell_centre_world(template,index)-tray_pos);xyz[2]+=.025
         adr = pv.free_addr(model, name)
         data.qpos[adr:adr+3] = xyz; data.qpos[adr+3:adr+7] = [1., 0., 0., 0.]
     adr=pv.free_addr(model,'c_payload')

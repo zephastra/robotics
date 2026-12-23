@@ -48,6 +48,8 @@ SCHEMA = 1
 
 ARTEFACTS = (
     'assets/world_p5_candidate_v7_hinged_retainer.xml',
+    'assets/world_p5_candidate_v8_clear_unload.xml',
+    'assets/world_p5_candidate_v9_lowclamp.xml',
     'assets/world_p5_candidate_v6_retainer.xml',
     'config/nav2_joint_world_v5_retained.yaml',
     'config/joint_world_v5_retained.profile.json',
@@ -134,6 +136,10 @@ CODE = (
     'experiments/probe_g7c_transit_dial.py',
     'experiments/probe_g7c_transit_slow.py',
     'experiments/probe_g7_pair.py',
+    'experiments/probe_g7_recv_gap_diag.py',
+    'experiments/probe_g7_recv_fix_sweep.py',
+    'experiments/probe_g7_stall_forensic.py',
+    'experiments/probe_g8_transfer_forensic.py',
     'experiments/joint_nav_worker.py',
     'experiments/probe_joint_world_nav2.py',
     'experiments/humanoid_posture_permit.py',

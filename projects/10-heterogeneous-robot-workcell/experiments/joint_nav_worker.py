@@ -43,6 +43,11 @@ def launch_navigation(loaded=False, centered=False, start=None, retained=False, 
     from ament_index_python.packages import get_package_share_directory
     if retained and not loaded:raise ValueError('retained motion requires a loaded profile')
     if turn and candidate != 'v7':raise ValueError('turn candidate is v7-only')
+    if candidate == 'v10' and (retained or turn or centered):raise ValueError('v10 commissions the base transport identity only')
+    if candidate in ('v11', 'v12') and (turn or centered):raise ValueError('v11 gentle candidate supports retained only')
+    if candidate in ('v11', 'v12') and retained and linear_speed is not None:raise ValueError('v11 gentle candidate fixes the velocity profile')
+    if candidate in ('v11', 'v12') and retained and turn is False:
+        pass
     if turn and retained:raise ValueError('turn and retained are mutually exclusive')
     if linear_speed is not None and not retained:raise ValueError('speed candidate requires retained profile')
     if candidate == 'v7':
@@ -50,6 +55,12 @@ def launch_navigation(loaded=False, centered=False, start=None, retained=False, 
         params = str(ROOT / ('config/nav2_joint_world_v7_retained.yaml' if retained else
                              'config/nav2_joint_world_v7_turn.yaml' if turn else
                              'config/nav2_joint_world_v7.yaml'))
+    elif candidate == 'v10':
+        params = str(ROOT / 'config/nav2_joint_world_v10.yaml')
+    elif candidate in ('v11', 'v12'):
+        _tag = 'v11' if candidate == 'v11' else 'v12'
+        params = str(ROOT / ('config/nav2_joint_world_%s_gentle.yaml' % _tag if retained
+                             else 'config/nav2_joint_world_%s.yaml' % _tag))
     else:
         if retained and not centered:raise ValueError('retained motion requires centered loaded profile')
         params = str(ROOT / ('config/nav2_joint_world_v5_retained.yaml' if retained else
@@ -69,7 +80,7 @@ def launch_navigation(loaded=False, centered=False, start=None, retained=False, 
             x,y,yaw=declared_goal(start,[0.,0.,0.])
             overrides.update({'initial_pose.x':x,'initial_pose.y':y,
                               'initial_pose.yaw':yaw})
-        if name == 'map_server': overrides['yaml_filename'] = str(ROOT / ('assets/maps/joint_world_v7.yaml' if candidate == 'v7' else 'assets/maps/joint_world_v5.yaml'))
+        if name == 'map_server': overrides['yaml_filename'] = str(ROOT / ('assets/maps/joint_world_v12.yaml' if candidate == 'v12' else 'assets/maps/joint_world_v11.yaml' if candidate == 'v11' else 'assets/maps/joint_world_v10.yaml' if candidate == 'v10' else 'assets/maps/joint_world_v7.yaml' if candidate == 'v7' else 'assets/maps/joint_world_v5.yaml'))
         if name == 'bt_navigator':
             # Stock bringup expands find-pkg-share with ParameterFile; this
             # minimal launch resolves the installed package explicitly instead.
@@ -94,7 +105,7 @@ def client(args):
     from geometry_msgs.msg import TwistStamped
     from probe_n_nav import Processes
     out = ROOT / 'reports' / args.run_id
-    profile = json.loads((ROOT / ('config/joint_world_v7.profile.json' if args.candidate == 'v7' else 'config/joint_world_v5.profile.json')).read_text())
+    profile = json.loads((ROOT / {'v7': 'config/joint_world_v7.profile.json', 'v10': 'config/joint_world_v10.profile.json', 'v11': 'config/joint_world_v11.profile.json', 'v12': 'config/joint_world_v12.profile.json'}.get(args.candidate, 'config/joint_world_v5.profile.json')).read_text())
     profile['goal'] = declared_goal(args.goal, profile['goal'])
     report = dict(scope=('INITIALIZED_LOAD_SHARED_WORLD_NAV2_ROS_EVIDENCE' if args.loaded else
                         'EMPTY_SHARED_WORLD_NAV2_ROS_EVIDENCE'), status='ERROR',
@@ -193,7 +204,7 @@ def main():
     parser.add_argument('--linear-speed',type=float,help='single-variable retained speed diagnostic [0.05,0.15]')
     parser.add_argument('--goal', nargs=3, type=float, help='declared station approach in map x/y/yaw')
     parser.add_argument('--start', nargs=3, type=float, help='declared parked station localization prior, never runtime truth')
-    parser.add_argument('--candidate',choices=['v5','v7'],default='v5',help='tested candidate selection; v7 uses the independently minted v7 identity')
+    parser.add_argument('--candidate',choices=['v5','v7','v10','v11','v12'],default='v5',help='tested candidate selection; v7/v10 use their independently minted identities')
     parser.add_argument('--turn-conservative',action='store_true',help='v7-only angular-axis conservative candidate; linear speed unchanged')
     args = parser.parse_args()
     if args.centered_load and not args.loaded:parser.error('--centered-load requires --loaded')

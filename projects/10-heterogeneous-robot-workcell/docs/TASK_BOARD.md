@@ -529,3 +529,145 @@ BLOCKED 表示前置阶段未完成，不一定是技术故障。禁止自动跳
   (tray stayed on deck; threshold NOT relaxed).
 - Close-out: freeze re-pin --check rc=0 (47/143/110, coverage 20/20); HANDOFF + BASELINE
   regenerated + checks OK; world ad6a6fa9 unchanged.
+
+
+### G7-PAIR ROUND (2026-10-07, external-review Steps 2+3 executed)
+Adopted review plan executed. Step 1 closed earlier (5 mm restored, ledger->UNKNOWN,
+18/20 corrected). Paired arms + forensics, all serial, world ad6a6fa9 unchanged:
+- p4-g7-hold-02 PASS (hold capability, worst 3.44 mm < 5 mm, 7 phases).
+- p4-g7-recv-03: transit PASS (first_5mm_exceed=null incl. funnel window, REACHED_DOCK,
+  drift 1.32 mm); unload UNLOAD_TIMEOUT = INSTRUMENT (EMBARK missing; raw row kept).
+- p4-g7-recv-04: production-verbatim unload FAIL -- tray FELL (support [], z 0.035).
+- gap diag (72bfeb3a): gap only 0.11 m; EMBARK chassis recoil -0.218 m (park-hold defect);
+  crawl 14.4 mm/s; travel 0.40/0.60/0.90 slide the tray off the deck rear.
+- fix sweep (a19b47ec): V1-V4 ALL NO_TRANSFER_IN_WINDOW (12 s == 45 s => not budget).
+- stall forensic probe_g7_stall_forensic (9742488d): BLOCKER = c_handle_stem_±1 x c_retainer_±1_mast; tray frozen
+  at 11.7167. DOCK-INVARIANT hard interference.
+- roller field: 22 rollers, 8 driven + 14 idlers ALTERNATING, full-field driven coverage
+  (driven-span hypothesis rejected).
+VERDICT: hold PASS / transit solvable by closed-loop centering (C) / unload NOT
+config-repairable => minimal fix = surgical v8 mast edit (y outboard or z < 0.84);
+tray-handle edit rejected (H-chain blast radius). Step 4 BLOCKED on user v8 scope call.
+Instruments: probe_g7_pair dbf01012->d7cb44b4 (backups .bak_pre_settle/.bak_pre_embark),
+diag/sweep/forensic 72bfeb3a/a19b47ec/9742488d, freeze 47/147/110 rc=0, coverage 20/20.
+
+
+### G8 / v8 ROUND (2026-10-07, user-approved plan 1 executed and falsified)
+ECO (stems-only check -- knob family missed, lesson recorded) -> v8 world
+(8ce6c958, 8 anchored edits: masts y +-0.255->+-0.285, arm/shoe tip 0.029->0.058,
+closed engagement preserved to 1 mm) -> battery on v8: hold-03 PASS (1.66 mm,
+retention survives), recv-05 transit PASS + unload crawl DRAGGED to 11.6947
+(2.2 mm/s), transfer forensic names BLOCKER 2: handle KNOBS x shifted masts
+(unload sim 1.03/1.16 s). GEOMETRY PROOF: handle band [0.251, 0.335] fills the
+whole outboard corridor; mast has no legal y (<=0.260 = v7 clash, >=0.340 > deck
+0.300); z alternatives dead (pivot coupling / overhead = new mechanism). VERDICT:
+in-field retainer masts are incompatible with through-flow handled trays; plan 1
+falsified. v8 kept as falsified evidence; v7 frozen ad6a6fa9 untouched. Ledger:
+g8 forensic v1 re-committed the settle-phase fault (fixed; 3rd occurrence --
+checklist item). DECISION OPEN: retention concept R1 (overhead pivot) / R2
+(low-profile floor-rim latch) / R3 (none, not recommended); G1 evidence re-runs
+either way. Step 4 BLOCKED on this choice.
+Instruments: probe_g7_pair/--world/--unload-obs (bak_pre_v8args),
+probe_g7_stall_forensic/--world, probe_g8_transfer_forensic 9e60c858->3564d2ae
+(bak_pre_g8forensic/.bak_pre_settlefix), freeze 48/148/110 rc=0,
+v7 ad6a6fa9 + v8 8ce6c958 both pinned.
+
+
+### G8-R2 ROUND (2026-10-12, R2 low clamp implemented, unload SOLVED, transport OPEN)
+R1 rejected analytically (support posts cannot cross the handle band within envelope 0.300);
+R3 rejected by recv-01/02 evidence (drive kick throws an unrestrained tray 1.69 m);
+R2 implemented as v9 rev4 (d6d6891b, rebuilt from v7): YAW-hinge rim clamps, whole latch
+z <= 0.812 (below wall/stem/knob bands), closed presses the rim edge at ~10 N class
+(kp 30 +-0.5 N*m), open = spawn pose via ref 1.5708 (v7 semantics), joint names unchanged.
+Ladder: rev1 pitch/overhang (hold-04 FAIL pry; recv-06 PASS RECEIVED 5.292 s IN BUDGET --
+first deck->receiver handover ever), rev2 lowered pad (hold-05 FAIL symmetric pry;
+recv-07 PASS RECEIVED 5.488 s full transfer), rev3 spawn-open (verify sign error caught;
+hold-06 false pass -- pads floated, no contact; recv-08 FAIL sweep through wall),
+rev4 yaw (static verify FULL PASS; hold-07 drift PASS 4.21 mm but pads wedged at +1.02..+1.2
+not seated -- closed-check FAIL; recv-09 FAIL tray lost in approach).
+STATE: unload SOLVED (in production budget); transport retention OPEN -- next = closing/
+wedge contact forensic on rev4, one fix iteration, hold-08/recv-10. Ledger: rev3 verify
+edge-sign error, ECO blind spot recurred (sweep-vs-wall not checked), broken-XML freeze
+window (rebuilt from v7, crash dirs kept as *.invalid_broken_xml_run).
+Instruments: probe_g7_pair --world/--unload-obs; forensics probe_g8_hold_forensic;
+freeze 49/148/110 rc=0; v7 ad6a6fa9 + v8 8ce6c958 + v9 d6d6891b pinned.
+
+
+### G8-R2 cont. (2026-10-12, forensics + rev5/rev6)
+Wedge forensic: rev4 pads closed into c_deck_roller_1 (7.6 mm penetration; driven rollers
+extend to y ~0.247 at z [0.79, 0.81]). rev5 over-wall-top clamp (pivot y +-0.21 z 0.96):
+verify FULL PASS; hold-08 ret -0.0248 SEALED through the drive cycle (retention works!),
+drift 4.9 mm; recv-10 crawl 0.29 mm/s -- forensic: landing impact yielded kp-30 pads to
++0.29 whose hover sat in the wall-top corridor and was TOWED by the sliding wall.
+rev6 kp 100 +-2 N*m: hold-09/recv-11 tray LAUNCHED (stiff slam during the 5 cm teleport
+drop). Settle-split instrument fix (0.5 s drop+land parked, 0.5 s close): hold-10 FULL
+PASS (ret sealed, drift 1.76 mm); recv-12 roll-off at the dock law's 0.15 m/s step.
+Feasibility map complete: grip window z [0.811, 0.813] (rollers below 0.81 outboard to
+y 0.247, knobs above 0.814, stems 0.840-0.858 in the parking corridor) -- 2 mm strip =
+friction-only x-restraint; all mechanical x-stops sit on the loading path. The only
+defeating load is the dock law's INSTANTANEOUS start step = instrument artifact.
+NEXT: ~1 s velocity ramp on the dock-law start (control layer, review-sanctioned class)
+-> hold-11 + recv-13 on rev6; if green, Step-4 first slice closes.
+Instruments: probe_g8_hold_forensic, probe_g8_wedge_forensic (new), settle-split probe
+(3840c680, backup ad4d27c7); freeze 49/148/110 rc=0; v9 rev6 pinned.
+
+### G8-R2 续 2：ramp + mast 残件指名 -> v10 全链 CLEAN PASS（10-12 下午）
+- **斜坡修复**：probe_g7_pair approach 起步加声明式 1 s 线性速度斜坡（RAMP_S=1.0，
+  探针 525e70a3，备份 .bak_pre_ramp）。hold-11 PASS（1.76 mm 密封）；recv-13 运输+EMBARK
+  过、卸盘在 11.7167 冻死（与 v7 stall 坐标逐位一致）。
+- **recv-14 卸盘接触监视**（unload 循环非辊排托盘接触）：指名 `c_handle_stem_±1 ×
+  c_retainer_∓1_mast`——**v9 从 v7 重建时 mast（y±0.255，z 世界 .74-.878）原样带入，
+  v8 移柱修正不在 v9 血统里**。recv-06/07 的 RECEIVED **重标注为伪影携带**
+  （出生闭合 pad 在 settle 爆炸中把托盘垫高越过 mast 顶），干净路径卸盘此前从未被证明。
+- **关键事实**：mast 在 v9 是残件（代码零引用；铰点已移越墙顶 body z .96）。
+  用户方案① z 向沉降备选适用：**v10 = v9 rev6 + mast 缩短 deck 系 z .068→−.01**
+  （世界顶 .805，与球头带 .814 实际净空 ~9 mm；verify 打印 .039 是胶囊中心公式高估，
+  如实记录）。y 未动。v10=`b5c9f98e`，v9 备份 .bak_pre_v10（7e4ec3c4）。
+- **判决（v10）**：hold-12 **PASS**（7 相最差 1.70 mm、ret 密封）；recv-15
+  **全链 CLEAN PASS**——斜坡 approach REACHED_DOCK（近 dock 减速段 5.06 mm 超限如实记录、
+  托盘在板）、EMBARK .2393、**RECEIVED 5.28 s（生产 12 s 预算内）**、支撑
+  deck→双支撑→receiver_band 完整过渡、零 stall 接触。
+- **Step-4 首片（带载运输→停靠→卸盘）在 v10 上以干净仪器闭环。**
+  诚实挂账：①起步斜坡是探针侧控制修复，生产 dock-law 修订待用户批；②EMBARK park 反冲
+  −0.218 m 仍开放（已隔离）；③rev1/2 RECEIVED 重标注已入档。
+
+### NEXT ACTION（2026-10-12 手写，会腐烂——执行时以行为与 report.json 为准）
+**下一片 = Step-4 续：G6-v10 短程真实 Nav2（无捷径——文档 §9 明令理想驱动≠Nav2）**。
+前置事实：v10=`b5c9f98e`（Step-4 首片 recv-15 全链 CLEAN PASS；夹爪 hold-12 密封 1.70 mm
+直接回答 run-04 的 11.4 mm 滑移 blocker——G7 门序本就含「闭合」）。执行序：
+1. `--candidate v10` 受测选择（§9.1：不许试错不存在的 flag）：`probe_vehicle_nav2.py` /
+   `joint_nav_worker.py` / 生成器三处；v10 拒绝 v5 系组合。
+2. 导航身份：v10 与 v7 二维静态几何相同（mast z 0.74-0.805 不交扫描高 0.21）——生成器对 v10
+   重跑一次做字节级对照，相同则复用并声明，不同则铸 v10 五件套。
+3. 闭合模式：开局声明式关夹 −0.025（对齐 recv-15 的 settle 拆分语义），G1 监督钟域=sim 不变。
+4. preflight（§9）：TF `map→odom→base→scan` 单一所有权、唯一 `/clock`、禁原地旋转生效
+   （0.95 m 走廊 vs 3.565×0.681 footprint）。
+5. 3 个独立调试 run（不做可靠性统计）：到达门 0.25 m / 滑移 5 mm / 甲板 yaw ±0.01 /
+   停车门全保留；新 run-id；失败 fail-closed 留档。
+授权待批（不私动）：生产 dock-law 斜坡修订；EMBARK park 反冲（−0.218 m）控制层修复；
+G6 六项授权清单（见 10-04 交接段）。
+
+### G6-v10 轮（10-12 下午）：candidate 接线 + 前两跑
+- 身份：扫描面 2D 几何 v7 vs v10 **13/13 IDENTICAL**、pgm 逐字节相同；生成器 --tag 参数化
+  （v7 默认 rc=0 字节不变），v10 五件套独立铸新（world hash 绑定 v10 血统文件，scope V10）。
+- candidate：probe+worker `--candidate v10`（仅基础运输身份，retained/turn/centered/source-load 拒绝）。
+- **run-01 = 仪器故障**（归档 *.invalid_park_held_no_close_cmd）：compose() 关夹与 §9.2 确认环是
+  v7-only 守卫 ⇒ v10 从未关夹、posture 不武装、io 拒一切运动（车全程钉在 4.41372）。
+  三守卫修齐；教训：新 candidate 必须审计所有 candidate 条件分支。
+- **run-02 = 12/13 PASS**：nav2_succeeded PASS（真实 Nav2 action SUCCEEDED）、arrival 0.1455≤0.25、
+  **tray_retained PASS（v7 run-03/04 的自由载荷运输 blocker 被夹爪正面回答）**、
+  transport_posture PASS（甲板 yaw 门守住）、physical_motion/stop PASS。
+  唯一 FAIL：**all_cargo_stopped**（与 v7-03 同门同形态：停车窗货物晃动 0.0454 vs 0.01 界；不放宽）。
+- **决策点（待用户裁）**：all_cargo_stopped 处置——更缓减速候选（v7-04 已证改善有限）/加长停车窗
+  /货物固定工装；门原样保留。
+- 冻结 rc=0。下一跑：run-03（第三调试样例）或先裁 wobble 处置。
+
+### G7-v11 状态（2026-10-13，Part 23/24 为准）
+- **G7 = BLOCKED（机构级缺陷，探针侧穷尽）**：roller 带→带 transfer 确定性交付 yaw ≈ −58° 托盘
+  （yaw 棘轮：source band 段即开始，gap 跨越 −7°/s，settle/慢滚/梭行均不可校直）。
+  R2 夹爪只能夹平托盘 ⇒ run-06 engagement 门全绿但 5.2 m dock 驱动托盘掉车（G7C_UNLOAD_TIMEOUT）。
+- 已证可用：G7C REPOSITION（双带 −1.0 反滚至 catch_kin+0.004，engagement PASS，kin-vs-live 差 1.39 mm）——
+  对**平托盘**即闭环；catch 静态值 1.9100（平）/ 1.9386（歪投影）。
+- 归档：p7-g7-v11-04/05/06（fail-closed 留档）；备份 .bak_pre_g7reposition{,2,3}；world/w4_plant 未动。
+- **待用户授权（改冻结 world，H2/H3/G6 证据作废风险）**：(a) 加宽辊子/消除托盘横向悬出；
+  (b) deck 入口 yaw 校直导轨；(c) 托盘或夹爪容忍歪斜重设计。三选一后 G7 才能续。
