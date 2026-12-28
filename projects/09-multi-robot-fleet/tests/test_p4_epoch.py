@@ -128,6 +128,16 @@ def _function_body(source: str, name: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def test_expiry_does_not_release_a_robot_on_the_clearance_boundary(tcfg):
+    mgr = healthy(tcfg)
+    assert ask(mgr, WEST_TO_EAST).granted
+    mgr.expire_due(wall_now=1e6)
+    # Outside the bare rectangle but still within the stopping envelope.
+    result = mgr.verified_clear({"r01": (-2.25, -0.59, 1.606)}, {"r01": (L, W)}, only=("mid",))
+    assert "mid" not in result.freeable
+    assert mgr.state_of("mid") is ResourceState.UNKNOWN
+
+
 def test_a_grant_is_scoped_to_the_epoch_it_was_stamped_with(tcfg):
     """The rule the coordinator broke. Stated where it can be run."""
     mgr = healthy(tcfg)

@@ -1009,13 +1009,12 @@ def set_world_paused(paused: bool) -> "tuple[bool, str]":
     statement about a world that never stopped.
     """
     global _FROZEN_AT
-    what = "pause" if paused else "unpause"
     if paused:
         # BEFORE the freeze: after it /clock goes quiet.
         _FROZEN_AT = _sim_now()
     ok, note = _gz_service(
         f"/world/{_world_name()}/control", "gz.msgs.WorldControl", "gz.msgs.Boolean",
-        f"{what}: true")
+        "pause: true" if paused else "pause: false")
     if not ok:
         _FROZEN_AT = None if paused else _FROZEN_AT
         return False, note
@@ -1107,7 +1106,11 @@ def _sim_now() -> "float | None":
         proc = subprocess.run(
             ["ros2", "topic", "echo", "--once", "--field", "clock.sec", "/clock"],
             capture_output=True, text=True, timeout=15)
-        return float((proc.stdout or "").strip().splitlines()[-1])
+        if proc.returncode:
+            return None
+        values = [line.strip() for line in proc.stdout.splitlines()
+                  if line.strip() and line.strip() != "---"]
+        return float(values[0]) if len(values) == 1 else None
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
 
@@ -1318,6 +1321,23 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
     if action == "despawn_obstacle":
         return despawn_obstacle(str(do.get("name") or ""))
     if action == "pause_world":
+        if case_dir.name == "I05":
+            global _FROZEN_AT
+            _FROZEN_AT = None
+            with (case_dir.path / "native-I05.jsonl").open("rb") as file:
+                file.seek(max(0, file.seek(0, 2) - 16384))
+                lines = file.read().split(b"\n")
+            if len(lines) < 3:
+                return False, "no complete native clock samples"
+            pair = [json.loads(line) for line in lines[-3:-1]]
+            if not (0 < pair[0]["ns"] < pair[1]["ns"] and
+                    0 <= time.monotonic() - pair[1]["mono"] < 1):
+                return False, "native simulation clock stale or not advancing"
+            ok, note = _gz_service(f"/world/{_world_name()}/control", "gz.msgs.WorldControl",
+                                   "gz.msgs.Boolean", "pause: true")
+            if ok:
+                _FROZEN_AT = pair[1]["ns"] / 1e9
+            return ok, f"{note}, native pre-pause sim time {_FROZEN_AT}"
         return set_world_paused(True)
     if action == "resume_world":
         return set_world_paused(False)
@@ -1702,6 +1722,10 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             # been delivered would be an ordinary run wearing a fault case's name.
             for step in list(steps):
                 condition = step.get("when")
+                # Only the first operation depends on EXECUTING. A watchdog
+                # may already have parked the task before the cleanup step.
+                if case == "I05" and step is steps[0] and record["steps_fired"] and step["do"]["action"] == "resume_world":
+                    condition = None
                 if condition is not None:
                     verdict = _wait_for_module().condition_holds(final, condition)
                     if not verdict.holds:
@@ -1788,6 +1812,15 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                            if t.get("kind") == "return_to_charge"]
                 settled = settled and bool(charges) and all(
                     t.get("state") == "SUCCEEDED" for t in charges)
+            if settled and case == "I05" and steps and steps[0]["do"]["action"] == "resume_world":
+                continue
+            if settled and case == "F02":
+                robot = final.get("robots", {}).get("r01", {})
+                if not (robot.get("fresh") and robot.get("stopped_confirmed")):
+                    until = record.setdefault("stop_wait_until", time.monotonic()+15)
+                    if time.monotonic() < until:
+                        time.sleep(.2)
+                        continue
             if settled and not (case == "I03" and steps and
                                 tasks.get("i03-run", {}).get("state") == "CANCELED"):
                 break
@@ -1842,7 +1875,8 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             record["task_outcome"] = (
                 "SUCCEEDED" if "SUCCEEDED" in states
                 else "NEEDS_ATTENTION" if "NEEDS_ATTENTION" in states
-                else "FAILED" if "FAILED" in states else "NOT_STARTED")
+                else "FAILED" if "FAILED" in states else
+                "EXECUTING" if "EXECUTING" in states else "NOT_STARTED")
         else:
             bad = [s for s in states if s not in ("SUCCEEDED",)]
             record["task_outcome"] = "SUCCEEDED" if not bad else (bad[0] or "NOT_STARTED")
@@ -1910,6 +1944,37 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             retained = record["f10"]["occupancy"]["status"] == "CONTINUOUS_HOLD"
             behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(
                 parked and custody and retained and stop["confirmed"])).ok)
+        elif case == "I05":
+            stamps = [json.loads(line)["ns"] for line in
+                      (case_dir.path / "native-I05.jsonl").read_text().splitlines()]
+            jumps = [i for i in range(1, len(stamps)) if stamps[i] < stamps[i-1]]
+            record["clock_resets"] = len(jumps)
+            behaviour.append(bool(len(jumps) == 1 and stamps[-1] > stamps[jumps[0]]
+                                  and states == ["NEEDS_ATTENTION"]
+                                  and not any(p["state"] == "DELIVERED" for p in final["payloads"])))
+        elif case == "F02":
+            robot = final["robots"]["r01"]
+            # A blocked task must keep custody. The normal delivery assertion
+            # contradicts this fault scenario. Check the footprint against the
+            # declared obstacle for every named native pose as well.
+            import math
+            from fleet_evaluation.judge import L, W
+            obstacle = body["steps"][0]["do"]
+            clearance = math.inf
+            with (case_dir.path / "native-F02.jsonl").open() as stream:
+                for line in stream:
+                    x, y, yaw = json.loads(line)["poses"]["r01"]
+                    dx, dy = obstacle["x"] - x, obstacle["y"] - y
+                    u = abs(dx*math.cos(yaw) + dy*math.sin(yaw))
+                    v = abs(dy*math.cos(yaw) - dx*math.sin(yaw))
+                    clearance = min(clearance, math.hypot(max(0, u-L/2), max(0, v-W/2))
+                                    - obstacle["radius_m"])
+            record["obstacle_clearance_m"] = clearance if math.isfinite(clearance) else None
+            behaviour.append(bool(states == ["NEEDS_ATTENTION"] and robot["fresh"]
+                                  and robot["stopped_confirmed"] and robot["parked"]
+                                  and _payload_holders(final).get("f02-cargo") == "r01"
+                                  and record["native_sampling"]["continuous"]
+                                  and 0 <= clearance < math.inf))
         elif case == "F03":
             from fleet_evaluation.judge import _regions, containment_from_truth
             from fleet_core import validate_traffic_config

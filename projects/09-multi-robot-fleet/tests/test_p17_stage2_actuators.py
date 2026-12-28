@@ -207,7 +207,7 @@ def test_pause_and_resume_send_the_opposite_flag(batch, monkeypatch):
     ok, note = batch.set_world_paused(False)
     assert ok, note
     gzs = _gz_calls(fake)
-    assert "unpause: true" in gzs[1][gzs[1].index("--req") + 1]
+    assert "pause: false" in gzs[1][gzs[1].index("--req") + 1]
     assert "resumed" in note
 
 
@@ -288,6 +288,15 @@ def test_a_forward_jump_runs_to_an_absolute_sim_time(batch, monkeypatch):
     req = fake.calls[0][fake.calls[0].index("--req") + 1]
     assert "run_to_sim_time" in req and "sec: 15" in req
     assert "+5.000" in note
+
+
+def test_ros_clock_scalar_with_yaml_terminator(batch, monkeypatch):
+    from types import SimpleNamespace
+    reply = SimpleNamespace(returncode=0, stdout="42\n---\n")
+    monkeypatch.setattr(batch.subprocess, "run", lambda *a, **kw: reply)
+    assert batch._sim_now() == 42
+    reply.stdout = "42\n---\n43\n"
+    assert batch._sim_now() is None
 
 
 def test_a_jump_with_no_readable_clock_is_refused(batch, monkeypatch):

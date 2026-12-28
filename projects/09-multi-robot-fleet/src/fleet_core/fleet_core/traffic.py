@@ -574,7 +574,11 @@ class CrossingManager:
             if self.book.holders(self.rid(name)):
                 held.append(name)
                 continue
-            region = self.region_of((name,), margin_m=0.0)
+            # An expired permit must not yield a weaker clearance proof than
+            # ConfirmClear. Startup still uses the geometric sweep.
+            region = (self.clearance_region((name,))
+                      if self.block_reason(name) == "permit expired without clearance"
+                      else self.region_of((name,), margin_m=0.0))
             inside: list[str] = []
             for robot in sorted(sizes):
                 pose = poses[robot]

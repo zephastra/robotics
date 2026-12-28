@@ -900,6 +900,12 @@ class TaskService(Node):
         run = self.runs.get(item.task_id)
         if run is None:
             return
+        if reason == ReasonCode.NAV_FAILED and run.spec.payload_id:
+            state, holder = self.ledger.payload_state(run.spec.payload_id)
+            if state.value == "HELD" and holder == item.robot_id:
+                self._park_robot(item.robot_id, detail)
+                self._park(item.task_id, detail, reason=ReasonCode.PAYLOAD_HELD_NEEDS_ATTENTION)
+                return
         run.attempts += 1
         self._emit("crossing_failed", item.task_id,
                    {"robot": item.robot_id, "direction": item.direction,

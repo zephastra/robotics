@@ -521,6 +521,7 @@ class FleetCoordinator(Node):
 
         for name, occupants in scan.occupied:
             if (name in ("mid_left", "mid_right") and occupants
+                    and self.manager.block_reason(name) != "permit expired without clearance"
                     and self.manager.state_of(name) == ResourceState.UNKNOWN):
                 self.manager.block(name, f"fresh pose sweep: {list(occupants)} inside {name}")
         for name in scan.freeable:
