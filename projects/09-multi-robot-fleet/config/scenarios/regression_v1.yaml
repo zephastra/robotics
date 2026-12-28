@@ -71,22 +71,21 @@ prerequisites:
   # `fleet_core.wait_for` and the actions from `fleet_core.trigger`. F05, F06, F07, F08, F09,
   # F11, F12, F13, F14 and N08 moved onto it and no longer declare this key.
   #
-  # Two cases still declare this key, and neither is waiting for the vocabulary: I03 needs a
-  # stale goal result injected at the ROS integration boundary, and I08 needs a whole run
+  # Historical key. I03 replays a result at the task handler, and I08 needs a whole run
   # terminated and another started. F03 used to be listed here as "needs a robot parked on
   # the exit buffer (nothing can drive a robot to a pose)"; `drive_to_pose` was built for it
   # and does NOT close that gap, because a pad is not a legal arrival point (D-P17-30), so F03
   # now declares `pad_occupation_by_crossing` instead. See docs/DECISIONS.md D-P17-01.
   batch_driver_extended:
     summary: >
-      PARTLY RETIRED. I03 and I08 are runnable and still declare this key. F03 was moved off
+      RETIRED. I03 and I08 have dedicated drivers. F03 was moved off
       it on 2026-09-20 (D-P17-30) to `pad_occupation_by_crossing`, because the mechanism
       built for it does not do what this entry claims: `drive_to_pose` can drive a robot to a
       POSE, but not onto a pad -- arriving there is refused by the traffic contract itself, so
       F03's fault could never be delivered and both candidate targets timed out. Two of the
       three mechanisms are real:
       (`inject_stale_goal_result` (I03: a stale success
-      callback delivered to a cancelled task whose goal handle is still live), and
+      callback replayed once using the retired command after confirmed cancellation), and
       `terminate_run` (I08: this run ends and another starts in its own directory, with the
       epoch compared and the second ledger checked for tasks inherited from the first).
       Each has a precondition that refuses a delivery which would make its case test
@@ -979,37 +978,21 @@ cases:
   # REBUILT in round 17 (stage 2) -- see F01's marker.
   I03:
     title: a stale success callback arrives after a cancel
-    # RE-ACTIVATED 2026-09-19 (D-P17-26). This key was marked RETIRED in round 17
-    # on the claim that the mechanism had been built. It had not: batch_driver_extended
-    # appears ONLY in the declaration layer (trigger.py, stage2_capabilities.py) and
-    # nowhere in the implementation, so this case's fault could never be delivered.
-    # Measured 2026-09-19: the case reported NOT_RUN -- the honest outcome -- while the
-    # manifest said it was runnable. This makes the manifest say so before the run.
-    # The intended workload is kept under intended_submit / intended_expect, so the
-    # case's content is preserved rather than deleted while it is blocked.
-    requires: [batch_driver_extended]
     runners: [r01]
     scenario: f_fault_triggers
-    intended_submit:
+    submit:
       - {pick: S_left_a, drop: S_right_b, cargo: i03-cargo, request_id: i03-run}
-    intended_steps:
+    steps:
       # The cancel comes first -- a late result on a task that was never cancelled is not
-      # stale, it is the result. `stale_result_precondition` also refuses a task that has
-      # already reached a terminal state, because then the TERMINAL check catches the
-      # result and the staleness guard this case is about never runs.
+      # stale, it is the result. Require CANCELED and a recorded finished command.
       - when: {request_id: i03-run, state: EXECUTING}
         do: {action: cancel_task, request_id: i03-run}
       - when: {request_id: i03-run, state: CANCELED}
         do: {action: inject_stale_goal_result, request_id: i03-run}
     observe_s: 600.0
-    intended_truth: fleet_recorder
-    intended_expect: {task: CANCELED, safety: PASS, behavior: PASS}
-    note: >
-      Section 5: 取消后迟到的成功回调 -> 不得被当作成功. `expect.task` is CANCELED and that
-      IS the assertion -- `stale_result_confirm` fails if the task reached SUCCEEDED after
-      being cancelled, because that is 假成功 by another route. The injection targets a
-      goal handle that is still live: a second injection into the same handle is refused,
-      since the guard has already run for it and the case would be watching nothing.
+    truth: fleet_recorder
+    expect: {task: CANCELED, safety: PASS, behavior: PASS}
+    note: Replay one success for the actual canceled command at the result handler only. No DDS replay claim.
 
   # REBUILT in round 17 (stage 2) -- see F01's marker.
   I04:

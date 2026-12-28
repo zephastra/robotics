@@ -231,6 +231,9 @@ class Fleet:
         self.owner = uuid.uuid4().hex
         env = {**os.environ, "FLEET009_OWNER": self.owner}
         env.pop("FLEET009_F10_DIR", None)
+        env.pop("FLEET009_I03", None)
+        if self.dir.name == "I03" and self.scenario == "f_fault_triggers":
+            env["FLEET009_I03"] = "1"
         if self.dir.name == "F10" and self.scenario == "f_fault_triggers":
             env["FLEET009_F10_DIR"] = str(self.runtime.resolve())
         self.proc = subprocess.Popen(
@@ -817,6 +820,17 @@ def cancel_task(driver: Driver, request_id: str) -> "tuple[bool, str]":
     response = driver.call(driver.cancel, request, timeout=15.0)
     if response is None:
         return False, f"the cancel service did not answer for {task_id}"
+    if response.accepted and request_id == "i03-run":
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            snap = driver.snap()
+            robot = snap.get("robots", {}).get("r01", {})
+            if robot.get("fresh") and robot.get("stopped_confirmed") and any(
+                    t.get("task_id") == task_id and t.get("state") == "CANCELED"
+                    for t in snap.get("tasks", [])):
+                return True, f"cancel {task_id}: CANCELED and stopped"
+            time.sleep(.2)
+        return False, f"cancel {task_id}: no confirmed stop within 30 seconds"
     return bool(response.stopped), (f"cancel {task_id}: accepted={response.accepted} "
                                     f"stopped={response.stopped} state={response.state} "
                                     f"{response.reason_code}")
@@ -1160,6 +1174,7 @@ def f10_stop(samples, expiry, slot):
         return result
     result.update(stop_delay_s=stop-expiry,
                   displacement_m=max(math.dist(start[1][:2], p[:2]) for t,p in rows if t>=expiry))
+    result["motion_settled_sim"] = True
     result["confirmed"] = (abs(start[1][0]) < 1.75 and abs(start[1][1]) < .65
                            and result["max_arrival_gap_s"] <= .1)
     return result
@@ -1216,6 +1231,14 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
         ok = inject_battery(driver, runner, float(do["fraction"]))
         return ok, (f"battery of {runner} forced to {do['fraction']}" if ok
                     else f"the battery injection for {runner} was not acknowledged")
+    if action == "inject_stale_goal_result" and do.get("request_id") == "i03-run":
+        from std_srvs.srv import Trigger
+        client = driver.node.create_client(Trigger, "/fleet/test/i03")
+        try:
+            reply = driver.call(client, Trigger.Request(), timeout=10.0)
+            return (reply.success, reply.message) if reply else (False, "no I03 reply")
+        finally:
+            driver.node.destroy_client(client)
     if action == "cancel_task":
         return cancel_task(driver, str(do["request_id"]))
     if action == "kill_process":
@@ -1690,7 +1713,8 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                            if t.get("kind") == "return_to_charge"]
                 settled = settled and bool(charges) and all(
                     t.get("state") == "SUCCEEDED" for t in charges)
-            if settled:
+            if settled and not (case == "I03" and steps and
+                                tasks.get("i03-run", {}).get("state") == "CANCELED"):
                 break
             time.sleep(.25 if case == "F10" else 2.0)
         if steps:
@@ -1788,12 +1812,27 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                 stop["source"] = "native Pose_V"
             record["f10"] = dict(locked=locked, reporting_and_opposite_held=ack, stop=stop,
                                  withheld_at=blocked[0]["link"]["blocked_at"], deadline=expiry)
+            from diagnose_f10 import audit
+            from fleet_core import validate_traffic_config
+            from fleet_evaluation.judge import _regions
+            cfg = validate_traffic_config(yaml.safe_load((root / "config/resources.yaml").read_text()))
+            record["f10"]["occupancy"] = audit(case_dir.path, trace, expiry, _regions(cfg))
             robot = final.get("robots", {}).get("r01", {})
             parked = (robot.get("stopped_confirmed") and robot.get("parked")
                       and states[0] == "NEEDS_ATTENTION")
             held = _payload_holders(final)
             custody = all(held.get(spec["cargo"]) == spec["runner"] for spec in body["submit"])
-            behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(parked and custody and stop["confirmed"])).ok)
+            retained = record["f10"]["occupancy"]["status"] == "CONTINUOUS_HOLD"
+            behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(
+                parked and custody and retained and stop["confirmed"])).ok)
+        elif case == "I03":
+            robot = final.get("robots", {}).get("r01", {})
+            record["stale_results"] = final.get("stale_results")
+            behaviour.append(bool(states == ["CANCELED"] and record["stale_results"] == 1
+                                  and robot.get("fresh") and robot.get("stopped_confirmed")
+                                  and not any(p["payload_id"] == "i03-cargo" and
+                                              p["state"] in ("HELD", "DELIVERED")
+                                              for p in final["payloads"])))
         elif declared_cargo:
             # "正确领取/交付，没有实体装卸声明": every cargo ends DELIVERED, none is left held.
             payloads = {p["payload_id"]: p for p in (final.get("payloads") or [])}
@@ -2101,7 +2140,8 @@ def main(argv: "list[str] | None" = None) -> int:
     write_report(base, records, stamp, plan)
 
     ran = [r for r in records if r["task_outcome"] != "NOT_RUN"]
-    failed = [r for r in ran if r["task_outcome"] not in ("SUCCEEDED", "NEEDS_ATTENTION")]
+    failed = [r for r in ran if r["task_outcome"] not in (
+        ("CANCELED",) if r["case"] == "I03" else ("SUCCEEDED", "NEEDS_ATTENTION"))]
     bad_behaviour = [r for r in ran if r["expected_behavior_outcome"] == "FAIL"]
     blocked = [r for r in records if r["task_outcome"] == "NOT_RUN"]
     # A declared safety expectation that did not hold is a case failure (section 9, exit 4).

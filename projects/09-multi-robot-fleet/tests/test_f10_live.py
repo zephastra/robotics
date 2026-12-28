@@ -23,6 +23,36 @@ def test_missing_evidence_never_proves_stop():
     assert not batch.f10_stop([], 10, "0")["confirmed"]
 
 
+@pytest.mark.parametrize("sequence,expected", [
+    ([True, True, True], "RETAINED"),
+    ([False, True, True], "ENTRY"),
+    ([True, False, True], "REENTRY"),
+    ([None, True, True], "UNKNOWN"),
+    ([True, None, True], "UNKNOWN"),
+    ([True, True, False], "EXIT"),
+])
+def test_locked_interval(sequence, expected):
+    from diagnose_f10 import locked_interval
+    assert locked_interval(sequence) == expected
+
+
+def test_ownership_must_survive_until_expiry():
+    from diagnose_f10 import ownership
+    import copy
+    rows = [dict(t=t, fresh=True, opposite="", link=dict(task_id="f10-r01",
+            permit_id="p", live_id="p" if t < 10 else "", blocked_at=9, deadline=10,
+            renewals=2), mid=dict(owner="f10-r01" if t < 10 else None,
+            state="RESERVED" if t < 10 else "UNKNOWN", generation=1 if t < 10 else None,
+            blocked_reason=None if t < 10 else "permit expired without clearance"))
+            for t in (9,9.5,10,10.5,11,11.5)]
+    assert ownership(rows,10)
+    for i,key,value in [(1,"owner","other"), (3,"state","FREE"), (1,"generation",2)]:
+        broken = copy.deepcopy(rows)
+        broken[i]["mid"][key] = value
+        assert not ownership(broken,10)
+    assert not ownership(rows[2:],10)
+
+
 def test_stop_requires_continuous_truth_after_zero():
     rows = [{"truth_mono": 10+i/20, "truth": {"0": [min(i,4)*.01, 0, 0]},
              "truth_stamp_ns": {"0": 1000000000+i*50000000},

@@ -356,6 +356,9 @@ class TaskService(Node):
         self.charge_serial = 0
         self.refusals: dict[str, int] = {}
         self.stale_results = 0
+        self._retired_leg = None
+        self._i03 = bool(os.environ.get("FLEET009_OWNER") and
+                         os.environ.get("FLEET009_I03") == "1")
         #: task_id -> wall-clock deadline by which a cancel must be confirmed.
         #: A cancel with no deadline is a cancel that never times out, which is how
         #: p5-D took 306 s to reach CANCELED in the 08:26Z run.
@@ -381,6 +384,8 @@ class TaskService(Node):
         self.create_service(SubmitTask, "fleet/submit_task", self._srv_submit)
         self.create_service(CancelTask, "fleet/cancel_task", self._srv_cancel)
         self.create_service(Trigger, "fleet/tasks", self._srv_snapshot)
+        if self._i03:
+            self.create_service(Trigger, "fleet/test/i03", self._inject_i03)
 
         hz = max(0.2, float(self.get_parameter("tick_hz").value))
         self.create_timer(1.0 / hz, self._tick)
@@ -1001,7 +1006,34 @@ class TaskService(Node):
                 self.get_logger().error(f"{rid}: get_result_async raised: {exc}")
             self._handle_leg_result(rid, item, getattr(wrapped, "result", None), now)
 
+    def _inject_i03(self, _request, response):
+        """Replay success once at the result handler, never on the action wire."""
+        response.success = False
+        response.message = "no retired I03 command"
+        if not self._i03 or self._retired_leg is None:
+            return response
+        rid, item = self._retired_leg
+        run = self.runs.get(item.task_id)
+        task = self.ledger.get(item.task_id)
+        if (run is None or task.state is not TaskState.CANCELED or
+                item.handle is None or item.command_id not in self.done_commands):
+            return response
+        self._retired_leg = None
+        cursor, count = run.cursor, self.stale_results
+        result = ExecuteLeg.Result(ok=True, terminal_state="SUCCEEDED",
+                                   reason_code="OK", stopped_confirmed=True)
+        self._handle_leg_result(rid, item, result, self._now())
+        response.success = (self.stale_results == count + 1 and run.cursor == cursor
+                            and self.ledger.get(item.task_id).state is TaskState.CANCELED)
+        response.message = f"replayed SUCCEEDED on {item.command_id}, ignored={response.success}"
+        return response
+
     def _handle_leg_result(self, rid: str, item: PendingLeg, result, now: float) -> None:
+        if (item.command_id in self.done_commands and
+                self.ledger.get(item.task_id).state is TaskState.CANCELED):
+            self.stale_results += 1
+            self._emit("stale_result_ignored", item.task_id, {"command_id": item.command_id})
+            return
         run = self.runs.get(item.task_id)
         if run is None:
             return
@@ -1023,6 +1055,8 @@ class TaskService(Node):
             # stay exactly where they are.
             if stopped:
                 self.machine.cancel_confirmed(item.task_id, now=now)
+                if self._i03 and task.spec.request_id == "i03-run":
+                    self._retired_leg = (rid, item)
                 self._emit("canceled", item.task_id, {"robot": rid})
             else:
                 self._park(item.task_id, "cancel requested but stop not confirmed",

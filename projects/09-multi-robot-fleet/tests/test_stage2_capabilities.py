@@ -583,7 +583,6 @@ def test_every_check_is_frozen_and_carries_a_sentence():
 #: delivered. That is a missing legal arrival point, not a missing action.
 EXPECTED_BLOCKED = {
     'F03': ['pad_occupation_by_crossing'],
-    'I03': ['batch_driver_extended'],
     'I07': ['db_fault_injection'],
 }
 
@@ -613,6 +612,10 @@ def test_the_blocked_cases_are_exactly_the_registered_set():
     data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
     still = {cid: case.get("requires") for cid, case in (data.get("cases") or {}).items()
              if case.get("requires")}
+    stale = data["cases"]["I03"]
+    assert [(step["when"]["state"], step["do"]["action"]) for step in stale["steps"]] == [
+        ("EXECUTING", "cancel_task"), ("CANCELED", "inject_stale_goal_result")]
+    assert stale["expect"] == {"task": "CANCELED", "safety": "PASS", "behavior": "PASS"}
     registered = set((data.get("prerequisites") or {}).keys())
     for cid, needs in still.items():
         for need in needs:

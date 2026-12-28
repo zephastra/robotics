@@ -1,5 +1,13 @@
 # 009 实现状态（IMPLEMENTATION_STATUS.md）
 
+## 续验 · I03 行为通过，安全待证，F10 仍失败
+
+WSL ROS 2 / Gazebo / Nav2，软件渲染，seed 1，运行号按主机保留。批测预检 36/38 可调度，F03 和 I07 仍阻塞。未跑全矩阵、独立复现或 GUI。报告保存在本地，以下哈希均为对应 summary.json 的 SHA-256。
+
+- batch_20261228T084026Z/I03 实际取消并确认停车，回放 i03-run/r0/to_pick-0 一次，stale_results=1，任务 CANCELED，行为 PASS。664 样本，两项通道真值检查 NOT_RUN，安全 UNKNOWN，退出 5。93c59f6b1e2da3b9218c5ec9a444a7bdccfc41abfe1fcb4f84f30e92a2a37b73。
+- batch_20261228T082325Z/N04 双车正常对照，任务 SUCCEEDED，行为和通道安全 PASS，退出 0。db4fe7764eb4397b09076f8e1c03ea051844d15e0292627242d56247d07298b5。两次均有 pose_estimate_error FAIL、recorder_sampling_audit HOLD，不能宣称完整验收。
+- scripts/diagnose_f10.py 重读原四次记录。前三次缺时间证据为 UNKNOWN。batch_20261223T103319Z/F10 的 464 个连续样本中，原持有人 r01 留在通道，r02 在外，未观测到重新进入。最大仿真间隔 15 ms，跨越许可到期的两帧主机接收间隔 377 ms，仿真间隔仅 9 ms。无法确认实时停车响应，原 FAIL 保留。下一步补充许可到期与制动的同钟事件记录。
+
 ## 2026-12-07 续 · F10 已实际注入，未通过验收
 
 以本节为准。报告 ID 来自 WSL 时钟，保留原值。单元测试 bash scripts/test_core.sh 943 passed，退出 0。bash scripts/batch.sh --dry-run 35/38 可调度，仅 F03、I03、I07 仍缺执行条件。可调度不代表通过。未跑完整矩阵、独立复现或 GUI。
