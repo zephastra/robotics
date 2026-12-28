@@ -909,6 +909,10 @@ class TaskService(Node):
                 f"{item.robot_id}: crossing {item.direction} for {item.task_id} failed "
                 f"({detail}); attempt {run.attempts} of {run.spec.max_attempts}")
             return
+        if reason == ReasonCode.ROUTE_REQUIRES_PERMIT:
+            self._park_robot(item.robot_id, detail)
+            self._park(item.task_id, detail, reason=reason)
+            return
         self.machine.fail(item.task_id, now=now, reason=reason,
                           detail=f"{item.leg.leg_id}: {detail}")
         self._emit("failed", item.task_id,

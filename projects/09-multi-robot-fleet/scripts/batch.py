@@ -231,6 +231,13 @@ class Fleet:
         self.owner = uuid.uuid4().hex
         env = {**os.environ, "FLEET009_OWNER": self.owner}
         env.pop("FLEET009_F10_DIR", None)
+        env.pop("FLEET009_F03", None)
+        if self.dir.name == "F03" and self.scenario == "f_fault_triggers":
+            poses = yaml.safe_load((self.root / "config/spawns.yaml").read_text())
+            poses["spawns"]["r02"].update(x=2.5, y=-1.4)
+            path = self.runtime.resolve() / "spawns.yaml"
+            path.write_text(yaml.safe_dump(poses))
+            env.update(FLEET009_CONFIG=str(path.parent), FLEET009_F03=str(path))
         env.pop("FLEET009_I03", None)
         env.pop("FLEET009_I07_DB", None)
         if self.dir.name == "I07" and self.scenario == "f_fault_triggers":
@@ -443,6 +450,8 @@ def judge_case_dir(root: Path, case_dir: "CaseDir") -> dict:
     cfg = validate_traffic_config(
         yaml.safe_load((root / "config" / "resources.yaml").read_text(encoding="utf-8")))
     spawns = load_spawns(root / "config" / "spawns.yaml")
+    if case_dir.name == "F03":
+        spawns = load_spawns(case_dir.path / "runtime/spawns.yaml")
     return judge_case(case_dir.path, cfg, spawns)
 
 
@@ -1186,6 +1195,29 @@ def f10_stop(samples, expiry, slot):
     return result
 
 
+def stream_audit(path, robots):
+    previous = None
+    worst = count = backwards = missing = 0
+    with path.open() as stream:
+        for line in stream:
+            frame = json.loads(line)
+            missing += int(not set(robots).issubset(frame["poses"]))
+            now = frame["ns"]
+            if previous is not None:
+                worst = max(worst, now - previous)
+                backwards += int(now < previous)
+            previous = now
+            count += 1
+    return dict(samples=count, missing=missing, backwards=backwards, max_gap_s=worst/1e9,
+                continuous=bool(not backwards and not missing and 0 < worst <= 100000000))
+
+
+def f03_denied(requests, state):
+    rows = [r for r in requests if r.get("robot") == "r01"]
+    return state == "BLOCKED" and bool(rows) and all(
+        r.get("direction") == "west_to_east" and r.get("granted") is False for r in rows)
+
+
 def f10_status(driver):
     from std_srvs.srv import Trigger
     if not hasattr(driver, "permit_status"):
@@ -1467,6 +1499,13 @@ def _stop_and_judge(root: Path, case_dir: "CaseDir", recorder: TruthRecorder,
     label = judge_path(case_dir, recorder.label)
     label.write_text(json.dumps(judged, indent=2, sort_keys=True), encoding="utf-8")
     outcome, why = safety_from_judgement(judged)
+    native = case_dir.path / f"native-{recorder.label}.jsonl"
+    try:
+        record["native_sampling"] = stream_audit(native, recorder.runs)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        record["native_sampling"] = dict(continuous=False, error=str(exc))
+    if outcome == "PASS" and not record["native_sampling"]["continuous"]:
+        outcome, why = "UNKNOWN", "native simulation stream incomplete or discontinuous"
     record["safety_outcome"] = outcome
     record["safety_reason"] = why
     record["truth"] = {
@@ -1641,6 +1680,10 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
         worst_charger_queue = 0
         while time.monotonic() < deadline:
             final = driver.snap()
+            if case == "F03":
+                book = f10_status(driver)
+                record["pad"] = book.get("resource_states", {}).get("mid_right")
+                record["requests"] = book.get("requests", [])
             if case == "F10":
                 book = f10_status(driver)
                 link = book.get("robots", {}).get("r01", {})
@@ -1842,6 +1885,16 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                                            truth_stamp_ns={"r01":row["ns"]}))
                 stop = f10_stop(events, expiry, "r01")
                 stop["source"] = "native Pose_V"
+            witness = case_dir.path / "runtime/gate-expiry.json"
+            if witness.is_file():
+                gate = json.loads(witness.read_text())
+                stop["gate_zero_delay_s"] = gate["gate_mono"] - expiry
+                stop["gate_speed_at_expiry_mps"] = gate["measured_speed_mps"]
+                if (gate["gate_mono"] < expiry or gate["commanded_linear_mps"] != 0
+                        or gate["commanded_angular_radps"] != 0):
+                    stop["confirmed"] = False
+            else:
+                stop["confirmed"] = False
             record["f10"] = dict(locked=locked, reporting_and_opposite_held=ack, stop=stop,
                                  withheld_at=blocked[0]["link"]["blocked_at"], deadline=expiry)
             from diagnose_f10 import audit
@@ -1857,6 +1910,28 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             retained = record["f10"]["occupancy"]["status"] == "CONTINUOUS_HOLD"
             behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(
                 parked and custody and retained and stop["confirmed"])).ok)
+        elif case == "F03":
+            from fleet_evaluation.judge import _regions, containment_from_truth
+            from fleet_core import validate_traffic_config
+            regions = _regions(validate_traffic_config(yaml.safe_load(
+                (root / "config/resources.yaml").read_text())))
+            native = case_dir.path / "native-F03.jsonl"
+            rows = [json.loads(line) for line in native.read_text().splitlines()]
+            paired = [i for i,r in enumerate(rows) if {"r01","r02"} <= r["poses"].keys()]
+            frames = rows[paired[0]:] if paired else []
+            gaps = [(b["ns"]-a["ns"])/1e9 for a,b in zip(frames, frames[1:])]
+            occupied = bool(gaps and min(gaps) >= 0 and 0 < max(gaps) <= .1 and all(
+                {"r01","r02"} <= f["poses"].keys()
+                and "mid_right" in containment_from_truth(f["poses"]["r02"], regions, conservative=False)
+                and "mid" not in containment_from_truth(f["poses"]["r01"], regions, conservative=False)
+                for f in frames))
+            record["f03"] = dict(samples=len(frames), gap=max(gaps, default=None), occupied=occupied)
+            behaviour.append(states == ["NEEDS_ATTENTION"] and occupied
+                             and observed[0]["reason"] == "ROUTE_REQUIRES_PERMIT"
+                             and final["robots"]["r01"]["stopped_confirmed"]
+                             and final["robots"]["r01"]["fresh"]
+                             and _payload_holders(final).get("f03-cargo") == "r01"
+                             and f03_denied(record["requests"], record["pad"]))
         elif case == "I07":
             robot = final["robots"]["r01"]
             behaviour.append(bool(states == ["NEEDS_ATTENTION"] and final["ledger_healthy"]

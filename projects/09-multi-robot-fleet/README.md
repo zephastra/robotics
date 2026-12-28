@@ -1,8 +1,20 @@
 # 009 多机器人任务协同 / 交通预约 / 故障接管仿真
 
-**开发中检查点 / Development snapshot — 2026-09-20。**
+**开发版 · 多车共享窄道与故障恢复**
 本目录位于公开 `dev` 分支，仅用于备份与追踪开发，不是 v1.0 或已完成验收的发布版，未合并 `main`。
-本次未运行构建、测试或仿真，不承诺当前快照开箱即用，也不声明测试全绿。
+验收范围为 30 个场景与 8 次追加运行。完整状态见 [验证记录](docs/IMPLEMENTATION_STATUS.md)。
+
+### 双车无头演示
+
+按下方环境说明完成构建后，从工程根目录运行。N04 观察两台车相向申请同一条窄道，F03 观察出口已被占用时的拒绝授权，F10 观察许可续期中断后的制动。
+
+```bash
+export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+bash scripts/batch.sh --only N04 --seeds 1
+bash scripts/batch.sh --only F03,F10
+```
+
+每次运行都会生成独立的 `reports/batch_*/report.md`。进入对应场景目录，先看 `summary.json` 中的任务、行为和安全结果，再看 `runtime/events.jsonl` 对照取货、授权和停车事件。任务进入 NEEDS_ATTENTION 表示等待人工处理。UNKNOWN 不能计为安全通过。F03 使用独立启动位置，未验证动态驶入。F10 的零速度命令与物理停止分别记录。
 
 先读 [`docs/DEV_CHECKPOINT.md`](docs/DEV_CHECKPOINT.md)：上传范围、验证边界、已知文档问题与接手事项。
 本工程已有多机器人 ROS/Gazebo 源码、调度与故障处理实现，但完整物理回归仍不能由本次备份宣布完成。
@@ -62,16 +74,16 @@ v1 的"取货/交付"是**站点停车 + 停留时间 + 逻辑货物账本变更
 cd ~/projects/009_multi_robot_fleet
 
 bash scripts/doctor.sh            # 只读依赖检查，0=齐 3=缺依赖
-source scripts/env.sh             # 只 source 本项目认可的 ROS/overlay
-bash scripts/build.sh             # 6 个静态守卫 + colcon 构建 + 渲染每车模型
-bash scripts/test_core.sh         # 核心测试（不 import ROS、不起仿真）
+bash scripts/test_core.sh         # 核心测试需在尚未 source ROS 的独立终端运行
+bash scripts/build.sh             # 构建 ROS 包并渲染每车模型
 bash scripts/run_p7_matrix.sh     # §10 发布门逐项结论，含搬迁到新路径后重跑
 
 # 真实车队。本机无 NVIDIA Vulkan ICD，GUI 路径未验证，一律无头。
 # 车队由这些脚本启动（每条自带 bring-up 与 teardown）：
 bash scripts/run_p7_matrix.sh                    # §10 发布门 + 搬迁 + 从副本起真舰队
 bash scripts/run_scenarios3456.sh capability     # 一条定向场景
-bash scripts/batch.sh --dry-run            # §5 的 30 例冻结用例表（见下表）
+bash scripts/batch.sh --dry-run            # 核对 38 个运行实例
+bash scripts/batch.sh                      # 串行执行全部实例
 # `run_demo.sh --backend gazebo_nav2` 目前仍是 stub（exit 3），见 docs/LIMITATIONS.md
 bash run_demo.sh --backend fake --robots 2 --scenario opposing_requests
 ```

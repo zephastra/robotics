@@ -860,6 +860,16 @@ class GateNode(Node):
             "spawn": [round(float(v), 4) for v in self._spawn],
         }
         self.pub_state.publish(String(data=json.dumps(state)))
+        if self.robot_id == "r01" and state["reason"] == "PERMIT_EXPIRED":
+            from os import environ
+            folder = environ.get("FLEET009_F10_DIR")
+            if folder and not getattr(self, "_expiry_logged", False):
+                self._expiry_logged = True
+                try:
+                    with (Path(folder) / "gate-expiry.json").open("x") as stream:
+                        json.dump(state, stream)
+                except OSError as exc:
+                    self.get_logger().error(f"expiry audit unavailable: {exc}")
 
     # ------------------------------------------------------------------ #
     # the "gate is the sole publisher" check

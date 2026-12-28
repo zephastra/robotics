@@ -165,7 +165,7 @@ REAL_CMDLINES = (
     "--ros-args -r __node:=amcl -r __ns:=/r01",
     "/opt/nav2/nav2_controller/lib/nav2_controller/controller_server "
     "--ros-args -r __node:=controller_server -r __ns:=/r01",
-    "/home/ziling/projects/009_multi_robot_fleet/install/fleet_ros/lib/fleet_ros/gate_node "
+    f"{ROOT}/install/fleet_ros/lib/fleet_ros/gate_node "
     "--ros-args -r __node:=safety_gate -r __ns:=/r01",
     "gz sim --headless-rendering -r -v 2 warehouse.sdf",
 )

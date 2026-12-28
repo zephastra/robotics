@@ -512,6 +512,30 @@ def containment_from_odom(pose: tuple[float, float, float] | None,
     return tuple(name for name, region in regions.items() if region.box_overlap(corners))
 
 
+def gate_pose_errors(samples, mapping, placed_from):
+    """Supplement odometry with the actual usable map pose. Do not replace either verdict."""
+    result = {}
+    for key, robot in mapping.items():
+        slot = int(key)
+        values = []
+        seen = set()
+        for i, sample in enumerate(samples):
+            gate = (sample.get("gate") or {}).get(robot) or {}
+            truth = _truth_slots(sample).get(slot)
+            stamp = gate.get("gate_mono")
+            t = sample.get("truth_mono")
+            if (not _is_placed(placed_from, slot, i) or not truth or not gate.get("pose_usable")
+                    or not gate.get("pose_trusted") or stamp is None or stamp in seen
+                    or t is None or abs(t-stamp) > .1):
+                continue
+            seen.add(stamp)
+            values.append(math.dist(gate["pose_trusted"][:2], truth[:2]))
+        values.sort()
+        result[robot] = dict(pairs=len(values), samples=len(samples),
+                             p95_m=values[int(.95*(len(values)-1))] if values else None)
+    return result
+
+
 def pose_error(samples: list[dict[str, Any]], mapping: dict[str, str],
                spawns: dict[str, tuple[float, float, float]], *,
                frame: str) -> dict[str, Any]:
@@ -787,6 +811,7 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
              f"{ {r: e['n'] for r, e in errors.items()} } samples; "
              f"limit {pose_p95_limit_m} m"),
             per_robot=errors, worst_p95_m=worst, limit_m=pose_p95_limit_m,
+            gate_pose_diagnostic=gate_pose_errors(samples, mapping, placed_from),
         ))
 
     # Does asking the robot where it was give a different answer from truth?

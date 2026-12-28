@@ -228,45 +228,14 @@ cases:
   # (`drive_to_pose`) was built this round; the row comes from section 5's table.
   F03:
     title: the correct exit buffer is occupied
-    # BLOCKED 2026-09-20 (D-P17-30). `drive_to_pose` to a pad CANNOT work, and that is
-    # decidable from the contract rather than from another run: config/resources.yaml records
-    # that ARRIVING at a pad is refused (`RESOURCE_UNKNOWN` on `mid`) while a robot STANDING
-    # there is allowed, so the permit can never be requested and the driver reports
-    # `Failed to make progress` (error_code 105) -- "which reads as a navigation fault and is
-    # not one". Measured: the 2026-09-19 fix moved the target from `exit_west` to `exit_east`
-    # and BOTH time out, so the target was never the problem. A pad can only be occupied by a
-    # robot that earned its way there through a granted crossing, and no action arranges that.
-    # The intended workload is kept under intended_steps, so the case's content survives.
-    requires: [pad_occupation_by_crossing]
     runners: [r01, r02]
     scenario: f_fault_triggers
-    intended_submit:
-      - {pick: S_left_a, drop: S_right_b, cargo: f03-cargo, request_id: f03-run}
-    intended_steps:
-      # Something must be ON the pad before the task needs it. `drive_to_pose` is the
-      # capability this case was waiting for: nothing could previously put a body at a
-      # chosen pose, and the pad is named explicitly because occupying a protected
-      # rectangle ON PURPOSE and doing it BY ACCIDENT must not look alike.
-      # `exit_east`, not `exit_west`. r01 picks on the west (S_left_a) and drops on the
-      # east (S_right_b), so the buffer it needs after leaving the gap is the FAR-side one
-      # -- config/resources.yaml calls both pads `exit_west`/`exit_east` at :144-145 and
-      # names `exit_node: exit_east` for this direction at :156. Until 2026-09-19 this
-      # pointed at `exit_west`, which asked r02 -- spawned at (6.0, -2.0) on the EAST side
-      # -- to cross the whole map to occupy a buffer it does not need; the run measured it
-      # as unreachable (`Failed to make progress`, error_code 105), so the fault was never
-      # delivered. Occupying `exit_east` is what the title says and is a same-side hop.
-      - do: {action: drive_to_pose, runner: r02, x: 2.5, y: -1.4, tolerance_m: 0.20}
+    submit:
+      - {pick: S_left_a, drop: S_right_b, cargo: f03-cargo, request_id: f03-run, runner: r01}
     observe_s: 1200.0
-    intended_truth: fleet_recorder
-    intended_expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
-    note: >
-      Section 5: 出口垫被占 -> 选择正确出口缓冲，不占用别人的. `expect.task` is
-      NEEDS_ATTENTION because a pad that stays occupied for the whole run is a task that
-      cannot finish, and section 9 is explicit that a correctly parked case is still not a
-      transport success. NOT asserted: that the fleet chose the OTHER pad rather than
-      waiting. That would need the ledger's chosen node compared against the pad r02 is
-      standing on, and this runner reads the outcome rather than the choice -- unasserted,
-      not passing. See D-P17-03.
+    truth: fleet_recorder
+    expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
+    note: r02 starts stationary on exit_east. Verify denial, pad occupation and no entry. No dynamic arrival claim.
 
   # recovered from a batch archive (normalised YAML, comments lost)
 

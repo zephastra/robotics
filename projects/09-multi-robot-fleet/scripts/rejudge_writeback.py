@@ -27,8 +27,8 @@ import shutil
 import sys
 import time
 
-ROOT = pathlib.Path('/home/ziling/projects/009_multi_robot_fleet')
-BACKUP_ROOT = pathlib.Path('/mnt/c/Users/ZiLing/WorkBuddy/2026-09-11-18-34-08/_p009/p17')
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+BACKUP_ROOT = ROOT / "reports" / "rejudge-backups"
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'src' / 'fleet_core'))
 sys.path.insert(0, str(ROOT / 'src' / 'fleet_evaluation'))

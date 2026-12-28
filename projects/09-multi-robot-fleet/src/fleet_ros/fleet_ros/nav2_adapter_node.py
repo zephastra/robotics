@@ -169,6 +169,8 @@ class Nav2Adapter(Node):
         # spawns the robot from the same numbers. A second copy in the launch plumbing
         # is a second thing to drift.
         spawns_path = Path(cfg_path).parent / "spawns.yaml"
+        if os.environ.get("FLEET009_F03"):
+            spawns_path = Path(os.environ["FLEET009_F03"])
         if not spawns_path.is_file():
             raise RuntimeError(
                 f"nav2_adapter: {spawns_path} is missing. Without the spawn pose this "

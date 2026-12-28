@@ -1,5 +1,15 @@
 # 009 实现状态（IMPLEMENTATION_STATUS.md）
 
+## P7 续验 · 全部 38 实例已可调度，未达到发布条件
+
+WSL ROS 2 Lyrical，Python 3.14.4，Gazebo Sim 10.4.0，软件渲染。原始报告仅在 WSL。旧版本参照为 dev 6810b751，原始批测器 SHA-256 为 0c56d5f88ef84b6979af7e56989d379af39523a6339e7fd83272ebf002dadc09。
+
+- batch_20261228T144512Z/F03 原报告异常，insufficient_reserve 未初始化，错误归类 NAV_FAILED。修复后 bash scripts/test_core.sh 956 passed。batch_20261228T145615Z 定向复测退出 4。两例任务均 NEEDS_ATTENTION，安全 FAIL，零个 FREE 状态占用样本。原判定器把初始占位及过期连续滞留计入无授权占用，不覆盖原判定。
+- F03 行为 PASS，出口封锁，最大仿真间隔 18 ms。summary.json SHA-256 为 5d6e8b1f78596c93d3535595b41bd721f6d893e0a5d08b2311094af3b5b1b170。
+- F10 行为 FAIL，门禁过期后约 12 ms 发布零命令，观测位移 0.125 m，最大仿真间隔 14 ms，最大接收间隔 120 ms，未通过 100 ms 接收连续性检查。原持有人持续留在通道。summary.json SHA-256 为 a2f057deb3386ecf3b7ca2c368e43df31aaf50db51d3e9341273edc9af45bd68。
+- 里程计位置 p95 最坏值分别为 1.016 m、1.603 m。另看门禁使用的位置，与接收时间差在 100 ms 内的真值配对后分别为 0.230 m、0.288 m。该诊断只含可用位置，不能替代原验收。
+- 全量批次 batch_20261228T150744Z 已启动，30 场景加 8 次重复，追加编号不保证注入了不同物理随机种子。首次迁移构建 7 包成功，旧清单差异和历史绝对路径仍需处理。下一步核对整批输出、独立复现、审计停留与新进入。GUI 和正式版 NOT_RUN。
+
 ## 续验 · I07 写入拒绝和恢复已验证，安全仍未验收
 
 以本节为准。bash scripts/test_core.sh 951 passed，退出 0。bash scripts/batch.sh --dry-run 37/38 可调度，仅 F03 阻塞。可调度数不代表通过数。待补 F03 合规占位，F10 同钟记录，定位与采样复核，全矩阵、独立复现与 GUI。

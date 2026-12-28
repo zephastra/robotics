@@ -115,10 +115,12 @@ def gate_1(root: Path, independence: Path | None) -> "tuple[str, list[str]]":
     if "[PASS]" not in body:
         return NOT_RUN, evidence + ["the relocation report contains no [PASS] lines at all"]
     steps = len(re.findall(r"^\s*\[PASS\]", body, flags=re.MULTILINE))
-    if "real fleet run" in body or "fleet" in body.lower():
+    if ("[PASS] N04 passed when launched from the copy" in body
+            and "RESULT: PASS --" in body and "[NOT_RUN]" not in body):
         evidence.append(f"{steps} [PASS] step(s), including a fleet run from the copy")
     else:
         evidence.append(f"{steps} [PASS] step(s); no fleet run recorded in this report")
+        return NOT_RUN, evidence
     return PASS, evidence
 
 

@@ -57,8 +57,7 @@ say ""
 
 # ---------------------------------------------------------------- 1. copy --- #
 say "--- 1. copy the tree, excluding every artefact ---"
-rm -rf "$TARGET"
-mkdir -p "$TARGET"
+mkdir -- "$TARGET" || { fail "copy needs a new directory"; exit 3; }
 tar -C "$ROOT" \
     --exclude=./build --exclude=./install --exclude=./log \
     --exclude=./reports --exclude=./runtime --exclude=./.venv \
@@ -75,8 +74,9 @@ else
   fail "the copy is missing src/ or scripts/"
 fi
 mkdir -p "$TARGET/reports"
-[ -f "$ROOT/reports/frozen_manifest.json" ] && \
-  cp "$ROOT/reports/frozen_manifest.json" "$TARGET/reports/"
+REFERENCE="${FLEET009_REFERENCE:-$ROOT/reports/frozen_manifest.json}"
+[ -f "$REFERENCE" ] && cp "$REFERENCE" "$TARGET/reports/frozen_manifest.json"
+say "  checking against $REFERENCE"
 
 # ------------------------------------------------- 2. absolute-path scan --- #
 say ""
@@ -119,10 +119,8 @@ PY="$TARGET/.venv/bin/python"
 if ! command -v uv >/dev/null 2>&1; then
   skip "uv is not on PATH; cannot create the copy's venv"
 fi
-# Try a self-contained venv first; fall back to sharing this machine's interpreter,
-# because there is no outbound network for `--seed` to fetch pip from.
-uv venv --seed --python /usr/bin/python3 "$TARGET/.venv" >>"$REPORT" 2>&1 \
-  || uv venv --python /usr/bin/python3 --system-site-packages "$TARGET/.venv" \
+# Use the system packages or offline cache, never the origin's virtual environment.
+uv venv --offline --python /usr/bin/python3 --system-site-packages "$TARGET/.venv" \
        >>"$REPORT" 2>&1 || true
 
 probe() { "$PY" -c "import $1" >/dev/null 2>&1; }
@@ -133,25 +131,18 @@ else
   probe yaml && have_yaml=yes
   probe pytest && have_pytest=yes
   say "  interpreter: $("$PY" --version 2>&1)   PyYAML=$have_yaml  pytest=$have_pytest"
-  if [ "$have_yaml" = yes ]; then
+  if [ "$have_yaml" = yes ] && [ "$have_pytest" = yes ]; then
     ok "the copy's interpreter can import PyYAML (the guards need it)"
   else
-    # Share the origin's interpreter. Packages are not part of the tree under test,
-    # and without network this is the only way to run the guards at all.
-    rm -rf "$TARGET/.venv"
-    ln -s "$ROOT/.venv" "$TARGET/.venv"
-    PY="$TARGET/.venv/bin/python"
-    say "  [NOTE] no local PyYAML; the copy now SHARES the origin's interpreter"
-    say "         ($ROOT/.venv). The interpreter is not part of the tree under test and"
-    say "         sharing it cannot make a relocatable tree non-relocatable."
+    uv pip install --offline --python "$PY" pyyaml pytest >>"$REPORT" 2>&1 || true
     probe yaml && have_yaml=yes
     probe pytest && have_pytest=yes
-    say "         after sharing: PyYAML=$have_yaml  pytest=$have_pytest"
+    say "         after offline install: PyYAML=$have_yaml  pytest=$have_pytest"
   fi
   if [ "$have_yaml" = yes ]; then
     ok "the checks have what they need to import"
   else
-    skip "neither the copy nor the origin's interpreter can import PyYAML; the guards and"
+    skip "the copy cannot import PyYAML; the guards and"
     skip "  the manifest comparison cannot run here"
   fi
 fi
@@ -207,20 +198,19 @@ if [ "${FLEET009_INDEP_FLEET:-0}" = "1" ]; then
   say ""
   say "--- 8. a real fleet run, launched from the copy ---"
   say "  (the claim P7 actually asks for: the same scenario, a different tree)"
-  ( cd "$TARGET" && FLEET009_SCEN_OUT="$TARGET/reports/scen3456" \
-      bash scripts/run_scenarios3456.sh capability ) >>"$REPORT" 2>&1
+  ( cd "$TARGET" && bash scripts/batch.sh --only N04 --seeds 1 ) >>"$REPORT" 2>&1
   rc=$?
-  verdict=$(grep -hE "assertions passed" "$TARGET/reports/scen3456/"*.txt 2>/dev/null | tail -1)
+  verdict=$(grep "safety: N04=" "$REPORT" | tail -1)
   if [ "$rc" -eq 0 ]; then
-    ok "the capability scenario passed when launched from the copy ($verdict)"
+    ok "N04 passed when launched from the copy ($verdict)"
   else
     fail "the scenario failed from the copy (rc=$rc); $verdict"
   fi
-  for pat in "$TARGET/install" "gz-sim-main"; do pkill -INT -f "$pat" 2>/dev/null || true; done
-  sleep 8
-  for pat in "$TARGET/install" "gz-sim-main"; do pkill -KILL -f "$pat" 2>/dev/null || true; done
 fi
 
+if [ "${FLEET009_INDEP_FLEET:-0}" != "1" ]; then
+  skip "no physical run requested in this copy"
+fi
 say ""
 say "==================================================================="
 if [ "$FAILED" -eq 0 ] && [ "$SKIPPED" -eq 0 ]; then
@@ -232,4 +222,6 @@ else
 fi
 say "  report: $REPORT"
 say "==================================================================="
-exit "$FAILED"
+if [ "$FAILED" -ne 0 ]; then exit 4; fi
+if [ "$SKIPPED" -ne 0 ]; then exit 5; fi
+exit 0

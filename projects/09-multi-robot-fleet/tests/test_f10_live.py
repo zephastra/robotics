@@ -6,6 +6,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import batch
 
 
+@pytest.mark.parametrize("times,ok", [([], False), ([0, 100000000], True),
+                                      ([0, 100000001], False), ([0, 1, 0], False)])
+def test_simulation_gaps(tmp_path, times, ok):
+    import json
+    path = tmp_path / "stream"
+    path.write_text("".join(json.dumps(dict(ns=t, poses=dict(r01=[1,2,0])))+"\n" for t in times))
+    assert batch.stream_audit(path, ["r01"])["continuous"] is ok
+    assert not batch.stream_audit(path, ["r02"])["continuous"]
+
+
+def test_relocation_needs_a_real_fleet_result(tmp_path):
+    import check_p7_gates as check
+    log = tmp_path / "log"
+    log.write_text("fleet run: 0\n[PASS] build\n")
+    assert check.gate_1(Path(__file__).resolve().parents[1], log)[0] != check.PASS
+
+
+def test_f03_requires_occupied_exit_and_denied_requests():
+    request = dict(robot="r01", direction="west_to_east", granted=False)
+    assert batch.f03_denied([request], "BLOCKED")
+    assert not batch.f03_denied([], "BLOCKED")
+    assert not batch.f03_denied([request], "FREE")
+    assert not batch.f03_denied([request, dict(request, granted=True)], "BLOCKED")
+    assert not batch.f03_denied([dict(request, direction="east_to_west")], "BLOCKED")
+
+
 @pytest.mark.parametrize("n,fresh,pose,live,ok", [
     (0, True, [0, 0], True, False),
     (1, False, [0, 0], True, False),

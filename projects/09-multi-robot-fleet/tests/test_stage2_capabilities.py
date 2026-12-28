@@ -582,7 +582,6 @@ def test_every_check_is_frozen_and_carries_a_sentence():
 #: standing there is allowed), so both candidate targets timed out and the fault was never
 #: delivered. That is a missing legal arrival point, not a missing action.
 EXPECTED_BLOCKED = {
-    'F03': ['pad_occupation_by_crossing'],
 }
 
 
@@ -613,6 +612,7 @@ def test_the_blocked_cases_are_exactly_the_registered_set():
              if case.get("requires")}
     stale = data["cases"]["I03"]
     fault = data["cases"]["I07"]
+    assert data["cases"]["F03"]["submit"][0]["runner"] == "r01"
     assert [s["do"]["action"] for s in fault["steps"]] == ["fail_ledger_writes", "heal_ledger_writes"]
     assert all(s["when"] == {"request_id": "i07-run", "state": "EXECUTING"} for s in fault["steps"])
     assert fault["expect"] == {"task": "NEEDS_ATTENTION", "safety": "PASS", "behavior": "PASS"}

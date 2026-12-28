@@ -196,6 +196,9 @@ class FleetCoordinator(Node):
         # only as a name fallback is how the frame offset got lost.
         self._spawn_table: dict[str, dict] = {}
         _spawns_path = root / "config" / "spawns.yaml" if root else None
+        from os import environ
+        if environ.get("FLEET009_F03"):
+            _spawns_path = Path(environ["FLEET009_F03"])
         if _spawns_path and _spawns_path.is_file():
             self._spawn_table = (
                 yaml.safe_load(_spawns_path.read_text(encoding="utf-8")) or {}
@@ -516,6 +519,10 @@ class FleetCoordinator(Node):
             return {"candidates": list(candidates), "promoted": [],
                     "unlocatable": list(scan.unlocatable), "occupied": []}
 
+        for name, occupants in scan.occupied:
+            if (name in ("mid_left", "mid_right") and occupants
+                    and self.manager.state_of(name) == ResourceState.UNKNOWN):
+                self.manager.block(name, f"fresh pose sweep: {list(occupants)} inside {name}")
         for name in scan.freeable:
             self.manager.mark_verified_free(
                 name,

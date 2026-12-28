@@ -143,13 +143,13 @@ class Recorder(Node):
         self._outstanding: dict[str, object] = {}
 
         self.create_subscription(TFMessage, truth_topic, self._on_truth, truth_qos())
-        if label == "F10":
+        if label:
             # Keep the original ROS witness untouched. The bridge drops Pose_V's
             # header; the independent native stream retains simulation time.
             from gz.transport import Node as TransportNode
             from gz.msgs.pose_v_pb2 import Pose_V
             self.native = TransportNode()
-            self.native_file = (self.out_dir / "native-F10.jsonl").open("x", buffering=1)
+            self.native_file = (self.out_dir / f"native-{label}.jsonl").open("x", buffering=1)
             self.native.subscribe(Pose_V, truth_topic, self._native_pose)
         for robot in robots:
             self.create_subscription(

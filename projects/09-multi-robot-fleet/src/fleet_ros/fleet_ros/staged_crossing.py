@@ -164,6 +164,7 @@ class StagedCrossing(Node):
         self.stopped_by = ""
         self.policy = ReleasePolicy(queue_allowance_s=queue_allowance_s)
         self.started_at = 0.0
+        self.insufficient_reserve = False
         self.run_deadline = 0.0
         #: Every rejected goal's total wait, in seconds. Reported, because "the server
         #: was busy for 8 s" and "the server was absent" want different next actions.
