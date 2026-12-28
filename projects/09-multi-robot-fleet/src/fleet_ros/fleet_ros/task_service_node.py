@@ -298,6 +298,9 @@ class TaskService(Node):
         self.state_dir.mkdir(parents=True, exist_ok=True)
 
         self.ledger = Ledger(db_path)
+        self._denied = None
+        self._healed = False
+        self._test_db = os.environ.get("FLEET009_I07_DB")
         # A fresh epoch per process, so every task from a previous life is
         # recognisably from a previous life rather than looking current.
         self._epoch = int.from_bytes(os.urandom(4), "big") % 2_000_000_000
@@ -384,6 +387,11 @@ class TaskService(Node):
         self.create_service(SubmitTask, "fleet/submit_task", self._srv_submit)
         self.create_service(CancelTask, "fleet/cancel_task", self._srv_cancel)
         self.create_service(Trigger, "fleet/tasks", self._srv_snapshot)
+        if (self._test_db and os.environ.get("FLEET009_OWNER") and
+                self.robots == ["r01"] and db_path.resolve() == Path(self._test_db)
+                and db_path.resolve().parts[-3:] == ("I07", "runtime", "fleet.sqlite")):
+            self.create_service(Trigger, "fleet/test/deny", self._deny_write)
+            self.create_service(Trigger, "fleet/test/heal", self._heal_write)
         if self._i03:
             self.create_service(Trigger, "fleet/test/i03", self._inject_i03)
 
@@ -680,6 +688,66 @@ class TaskService(Node):
             )
         return response
 
+    def _deny_write(self, _request, response):
+        from fleet_core.ledger import LedgerError
+        import sqlite3
+        response.success = False
+        response.message = "no live I07 command"
+        item = self.pending.get("r01")
+        if (self._denied or self._healed or not self.ledger.healthy or item is None or
+                getattr(item, "stage", None) != "RESULT" or item.result_future.done()):
+            return response
+        task = self.ledger.get(item.task_id)
+        if task.spec.request_id != "i07-run" or task.state is not TaskState.EXECUTING:
+            return response
+        self._denied = item.command_id
+        self._park_robot("r01", "I07 ledger write interlock")
+        try:
+            with self.ledger._lock:
+                self.ledger._db.execute("PRAGMA query_only=ON")
+                self.ledger.append_event(sim_t=0., wall_t=time.time(), epoch=self._epoch,
+                                         kind="probe", subject=item.task_id)
+        except LedgerError as exc:
+            response.message = str(exc)
+            response.success = (not self.ledger.healthy and
+                                getattr(exc.__cause__, "sqlite_errorcode", None)
+                                == sqlite3.SQLITE_READONLY)
+            self._emit("ledger_write_failed", item.task_id, {"error": str(exc)})
+        finally:
+            item.handle.cancel_goal_async()
+        return response
+
+    def _heal_write(self, _request, response):
+        response.success = False
+        response.message = "no confirmed stop after ledger failure"
+        item = self.pending.get("r01")
+        if (not self._denied or self.ledger.healthy or item is None or
+                self._denied != item.command_id or not item.result_future.done() or
+                not item.result_future.result().result.stopped_confirmed or
+                not self._fresh("r01", self._now()) or not self.states["r01"].stopped_confirmed):
+            return response
+        replacement = Ledger(self._test_db)
+        task = replacement.get(item.task_id)
+        if task.state is not TaskState.EXECUTING or task.spec.request_id != "i07-run":
+            replacement.close()
+            return response
+        replacement.set_state(item.task_id, TaskState.NEEDS_ATTENTION, now=self._now(),
+                              reason=ReasonCode.LEDGER_WRITE_FAILED, detail="I07 write denied")
+        if replacement.get(item.task_id).state is not TaskState.NEEDS_ATTENTION:
+            replacement.close()
+            return response
+        self.ledger.close()
+        self.ledger = replacement
+        self.machine = TaskMachine(replacement, epoch=self._epoch)
+        del self.pending["r01"]
+        self.done_commands.add(item.command_id)
+        self._healed = True
+        self._denied = None
+        self._emit("ledger_reopened", item.task_id, {"parked": True})
+        response.success = True
+        response.message = "same ledger reopened, NEEDS_ATTENTION committed, r01 parked"
+        return response
+
     def _srv_snapshot(self, _request, response: Trigger.Response):
         response.success = True
         response.message = json.dumps(self.snapshot(), sort_keys=True)
@@ -690,6 +758,8 @@ class TaskService(Node):
     # ------------------------------------------------------------------ #
 
     def _tick(self) -> None:
+        if self._denied:
+            return
         now = self._now()
         try:
             self._poll_pending(now)
@@ -1941,6 +2011,8 @@ class TaskService(Node):
             "epoch": self._epoch,
             "ledger_boot": self.ledger.boot_id,
             "ledger_healthy": self.ledger.healthy,
+            "i07_denied": self._denied,
+            "i07_healed": self._healed,
             "backend": "gazebo_nav2",
             "battery_model": self.battery.snapshot(),
             "payload_mode": (

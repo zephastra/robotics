@@ -232,6 +232,12 @@ class Fleet:
         env = {**os.environ, "FLEET009_OWNER": self.owner}
         env.pop("FLEET009_F10_DIR", None)
         env.pop("FLEET009_I03", None)
+        env.pop("FLEET009_I07_DB", None)
+        if self.dir.name == "I07" and self.scenario == "f_fault_triggers":
+            db = self.runtime / "fleet.sqlite"
+            if db.exists() or db.is_symlink():
+                raise CaseFailed("I07 requires a new test database")
+            env["FLEET009_I07_DB"] = str(db.resolve())
         if self.dir.name == "I03" and self.scenario == "f_fault_triggers":
             env["FLEET009_I03"] = "1"
         if self.dir.name == "F10" and self.scenario == "f_fault_triggers":
@@ -1231,6 +1237,30 @@ def fire_step(driver: Driver, step: dict, case_dir: "CaseDir", *,
         ok = inject_battery(driver, runner, float(do["fraction"]))
         return ok, (f"battery of {runner} forced to {do['fraction']}" if ok
                     else f"the battery injection for {runner} was not acknowledged")
+    if action == "fail_ledger_writes" or action == "heal_ledger_writes":
+        from std_srvs.srv import Trigger
+        deny = action == "fail_ledger_writes"
+        if case_dir.name != "I07" or (deny and do.get("mode") != "write_denied"):
+            return False, "only I07 write_denied is enabled"
+        client = driver.node.create_client(Trigger, "/fleet/test/" + ("deny" if deny else "heal"))
+        try:
+            until = time.monotonic() + 30
+            while time.monotonic() < until:
+                reply = driver.call(client, Trigger.Request(), timeout=5.)
+                if not reply:
+                    return False, "no I07 reply"
+                if reply.success:
+                    snap = driver.snap()
+                    if deny:
+                        return bool(snap.get("i07_denied") and snap["ledger_healthy"] is False
+                                    and snap["robots"]["r01"]["parked"]), reply.message
+                    return bool(snap["ledger_healthy"] and snap["i07_healed"]), reply.message
+                if deny and reply.message != "no live I07 command":
+                    return False, reply.message
+                time.sleep(.25)
+            return False, "I07 timeout: " + reply.message
+        finally:
+            driver.node.destroy_client(client)
     if action == "inject_stale_goal_result" and do.get("request_id") == "i03-run":
         from std_srvs.srv import Trigger
         client = driver.node.create_client(Trigger, "/fleet/test/i03")
@@ -1634,6 +1664,8 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                     if not verdict.holds:
                         continue
                 do = step["do"]
+                if do["action"] == "heal_ledger_writes" and not final.get("i07_denied"):
+                    raise CaseFailed("I07 cannot heal before a confirmed denial")
                 if do["action"] == "suspend_permit_renewal" and not can_interrupt(link, fresh):
                     continue
                 if do["action"] == "restart_process":
@@ -1825,6 +1857,14 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             retained = record["f10"]["occupancy"]["status"] == "CONTINUOUS_HOLD"
             behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(
                 parked and custody and retained and stop["confirmed"])).ok)
+        elif case == "I07":
+            robot = final["robots"]["r01"]
+            behaviour.append(bool(states == ["NEEDS_ATTENTION"] and final["ledger_healthy"]
+                                  and final["i07_healed"] and not final["pending"]
+                                  and observed[0]["reason"] == "LEDGER_WRITE_FAILED"
+                                  and robot["fresh"] and robot["parked"] and robot["stopped_confirmed"]
+                                  and not any(p["state"] in ("HELD", "DELIVERED")
+                                              for p in final["payloads"])))
         elif case == "I03":
             robot = final.get("robots", {}).get("r01", {})
             record["stale_results"] = final.get("stale_results")

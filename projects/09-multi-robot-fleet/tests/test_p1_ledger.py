@@ -246,6 +246,31 @@ def test_unwritable_ledger_fails_closed_rather_than_losing_work(ledger, spec_fac
     assert ledger.healthy is False, "an un-writable ledger must report itself unhealthy"
 
 
+def test_i07_readonly_reopen_preserves_task_and_rejects_new_work(tmp_path, spec_factory):
+    path = tmp_path / "i07.sqlite"
+    original = Ledger(path)
+    try:
+        task, created = original.submit(spec_factory("i07-run"), now=1., epoch=1)
+        assert created
+        original._db.execute("PRAGMA query_only=ON")
+        with pytest.raises(LedgerError) as caught:
+            original.append_event(sim_t=0., wall_t=2., epoch=1, kind="probe", subject=task.task_id)
+        assert caught.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_READONLY
+        assert not original.healthy
+        with pytest.raises(LedgerError):
+            original.submit(spec_factory("next"), now=3., epoch=1)
+        reopened = Ledger(path)
+        try:
+            assert reopened.all_tasks() == [task]
+            n = reopened.event_count()
+            reopened.append_event(sim_t=0., wall_t=4., epoch=1, kind="restored", subject=task.task_id)
+            assert reopened.event_count() == n + 1
+        finally:
+            reopened.close()
+    finally:
+        original.close()
+
+
 def test_healthy_ledger_reports_healthy(ledger):
     assert ledger.healthy is True
 

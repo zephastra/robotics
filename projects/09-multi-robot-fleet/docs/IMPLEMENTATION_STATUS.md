@@ -1,5 +1,11 @@
 # 009 实现状态（IMPLEMENTATION_STATUS.md）
 
+## 续验 · I07 写入拒绝和恢复已验证，安全仍未验收
+
+以本节为准。bash scripts/test_core.sh 951 passed，退出 0。bash scripts/batch.sh --dry-run 37/38 可调度，仅 F03 阻塞。可调度数不代表通过数。待补 F03 合规占位，F10 同钟记录，定位与采样复核，全矩阵、独立复现与 GUI。
+
+WSL ROS 2 / Gazebo / Nav2 软件渲染，bash scripts/batch.sh --only I07，seed 1。batch_20261228T085605Z 提前触发恢复，NOT_RUN，保留。修复触发顺序后 batch_20261228T085747Z/I07 观察到 SQLITE_READONLY，停止后重开同库，任务 NEEDS_ATTENTION，行为 PASS，tick_errors=0。619 样本，两项通道检查 NOT_RUN，安全 UNKNOWN，pose_estimate_error FAIL，recorder_sampling_audit HOLD，退出 5。summary.json SHA-256 为 963992824e1c79310a00ccfb9b1b4ad9fa74bf327c0f3e564872accc0c3ed65f。原始报告仅存本地。
+
 ## 续验 · I03 行为通过，安全待证，F10 仍失败
 
 WSL ROS 2 / Gazebo / Nav2，软件渲染，seed 1，运行号按主机保留。批测预检 36/38 可调度，F03 和 I07 仍阻塞。未跑全矩阵、独立复现或 GUI。报告保存在本地，以下哈希均为对应 summary.json 的 SHA-256。

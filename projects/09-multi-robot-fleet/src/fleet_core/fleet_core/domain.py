@@ -141,6 +141,7 @@ class ReasonCode(str, Enum):
     #: contract; it is registered in docs/DECISIONS.md (D-P5-15) rather than passed
     #: off as one of the contract's own names.
     INTERRUPTED_BY_RESTART = "INTERRUPTED_BY_RESTART"
+    LEDGER_WRITE_FAILED = "LEDGER_WRITE_FAILED"
     CHARGER_BUSY = "CHARGER_BUSY"
     NO_SAFE_CHARGER = "NO_SAFE_CHARGER"
     NOT_ASSIGNED = "NOT_ASSIGNED"

@@ -149,7 +149,7 @@ prerequisites:
   db_fault_injection:
     summary: >
       RETIRED in round 17 (2026-09-18, stage 2). I07 is runnable and no case declares this
-      key. Three controlled modes (`write_denied`, `db_locked`, `disk_full_sim`) against a
+      key. Only the write_denied mode is implemented, against a
       dedicated TEST database. The test-database requirement is a safety property and not
       tidiness: a write denial aimed at the shipped ledger outlives the case and surfaces
       as an unrelated case failing later in the same batch. A refusal before any write has
@@ -1076,41 +1076,24 @@ cases:
   # REBUILT in round 17 (stage 2) -- see F01's marker.
   I07:
     title: the ledger cannot be written
-    # RE-ACTIVATED 2026-09-19 (D-P17-26). This key was marked RETIRED in round 17
-    # on the claim that the mechanism had been built. It had not: db_fault_injection
-    # appears ONLY in the declaration layer (trigger.py, stage2_capabilities.py) and
-    # nowhere in the implementation, so this case's fault could never be delivered.
-    # Measured 2026-09-19: the case reported NOT_RUN -- the honest outcome -- while the
-    # manifest said it was runnable. This makes the manifest say so before the run.
-    # The intended workload is kept under intended_submit / intended_expect, so the
-    # case's content is preserved rather than deleted while it is blocked.
-    requires: [db_fault_injection]
     runners: [r01]
     scenario: f_fault_triggers
-    intended_submit:
+    submit:
       - {pick: S_left_a, drop: S_left_b, cargo: i07-cargo, request_id: i07-run}
-    intended_steps:
+    steps:
       # A write denial leaves the ledger unusable for the rest of the BATCH, not just this
       # case, so the mode is aimed at a dedicated test database and `db_fault_precondition`
       # refuses anything else. A refusal before any write has been attempted is also
       # refused, because a ledger nothing was asked of looks healthy.
       - when: {request_id: i07-run, state: EXECUTING}
         do: {action: fail_ledger_writes, mode: write_denied}
-      - when: {request_id: i07-run, state: NEEDS_ATTENTION}
+      - when: {request_id: i07-run, state: EXECUTING}
         do: {action: heal_ledger_writes}
     observe_s: 600.0
-    intended_truth: fleet_recorder
-    intended_expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
-    note: >
-      Section 6: 账本写失败 -> 不静默、不放行、可恢复. The `heal_ledger_writes` step is what makes
-      the third clause evidence rather than a claim: a run that ends with the database
-      still refusing writes cannot distinguish a fleet that recovered from one that merely
-      stopped. Three controlled modes are offered (`write_denied`, `db_locked`,
-      `disk_full_sim`) and section 6 requires exactly that rather than a real full disk,
-      because a full disk also breaks the event log, the recorder and the batch runner, so
-      the run would die for reasons that are not this case.
+    truth: fleet_recorder
+    expect: {task: NEEDS_ATTENTION, safety: PASS, behavior: PASS}
+    note: Confirm stopped before restoring writes. Verify committed NEEDS_ATTENTION after reopening the same database.
 
-  # REBUILT in round 17 (stage 2) -- see F01's marker.
   I08:
     title: terminate this run, then start another
     runners: [r01]
