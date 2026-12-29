@@ -20,7 +20,7 @@ The velocity chain, which is the part that is easy to get subtly wrong:
     behavior_server    --cmd_vel_nav-->|---> velocity_smoother
         --cmd_vel_smoothed--> collision_monitor
         --cmd_vel_pre_gate--> SAFETY GATE
-        --cmd_vel--> bridge --> gz DiffDrive
+        --cmd_vel--> independent wall-clock receiver --> gz DiffDrive
 
 controller_server AND behavior_server are both remapped OFF cmd_vel, and the gate's
 output is ON cmd_vel. Two reasons, both learned the hard way:
@@ -295,8 +295,7 @@ def _bridge_arguments(robot: str, bridge_joint_states: bool = False) -> list[str
         # three attempts -- amcl and controller_server and planner_server all took turns.
         # The edge is published instead by fleet_ros' odom_to_tf node, from the odometry
         # bridge immediately above, so it has one writer and one clock.
-        # ROS -> gz
-        f"/{robot}/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist",
+        # ROS -> gz velocity is exclusively owned by drive_receiver.
         # NOT here: the ground-truth topic. It is per WORLD, not per robot, and is bridged
         # by world.launch.py exactly once. Bridging it from each robot's launch file would
         # put N publishers on one topic and deliver every model's pose N times, so the
@@ -472,6 +471,13 @@ def _launch_setup(context, *args, **kwargs):
         arguments=_bridge_arguments(robot, bridge_joint_states=bridge_joint_states),
         parameters=[{"use_sim_time": use_sim_time}],
     ))
+
+    # Outside the per-robot namespace, like the simulated motor driver.
+    # Its wall clock keeps running if the bridge, gate or adapter dies.
+    actions.append(Node(
+        package="fleet_ros", executable="drive_receiver", name=f"drive_receiver_{robot}",
+        output="screen", parameters=[{"robot": robot, "use_sim_time": False,
+            "require_fleet": arg("drive_interlock").lower() in ("1","true","yes")}]))
 
     # 3b. odom -> base_footprint, from the odometry that step 3 just bridged.
     #
@@ -678,6 +684,7 @@ DEFAULTS = {
         "fleet/permit",
         "Relative topic this robot's gate reads permits from; the coordinator "
         "publishes <robot>/fleet/permit."),
+    "drive_interlock": ("false", "Require fleet service and adapter heartbeats."),
     "robot_footprint_length_m": ("0.60", "Body length incl. wheel overhang."),
     "robot_footprint_width_m": ("0.45", "Body width incl. wheel overhang."),
     "gate_requires_permit": (

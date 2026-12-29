@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Only ROS to Gazebo velocity path. Independent of per-robot processes."""
+import json
+import os
+import time
+from pathlib import Path
+
+from geometry_msgs.msg import Twist
+from gz.msgs.twist_pb2 import Twist as GzTwist
+from gz.transport import Node as GzNode
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import String
+from fleet_core.drive_guard import DriveGuard
+from fleet_interfaces.msg import RobotState
+
+
+class Receiver(Node):
+    def __init__(self):
+        super().__init__("drive_receiver")
+        robot = self.declare_parameter("robot", "").value
+        guarded = self.declare_parameter("require_fleet", False).value
+        self.robot = robot
+        self.guard = DriveGuard(guarded)
+        self.gz = GzNode()
+        self.pub = self.gz.advertise(f"/{robot}/cmd_vel", GzTwist)
+        self.create_subscription(Twist, f"/{robot}/cmd_vel", self.command, 1)
+        if guarded:
+            self.create_subscription(RobotState, f"/{robot}/fleet/state", self.adapter, 1)
+            self.create_subscription(String, "/fleet/drive_interlock", self.dispatch, 1)
+        self.create_timer(.02, self.tick)
+        self.previous = None
+        folder = os.environ.get("FLEET009_RECEIVER_LOG")
+        self.log = (Path(folder) / f"drive-{robot}.jsonl").open("x", buffering=1) if folder else None
+
+    def dispatch(self, msg):
+        data = json.loads(msg.data)
+        now = time.monotonic()
+        self.guard.health("dispatch", data["mono"], 0 <= now-data["mono"] <= 3
+                          and self.robot in data["allowed"])
+
+    def adapter(self, msg):
+        self.guard.health("adapter", time.monotonic(), msg.robot_id == self.robot
+                          and msg.localization_valid and not msg.fault_code)
+
+    def command(self, msg):
+        self.guard.command(time.monotonic(), msg.linear.x, msg.angular.z)
+        self.tick()
+
+    def tick(self):
+        now = time.monotonic()
+        linear, angular = self.guard.output(now)
+        out = GzTwist()
+        out.linear.x, out.angular.z = linear, angular
+        self.pub.publish(out)
+        state = (self.guard.last is not None, bool(linear or angular), self.guard.ready(now))
+        if self.log and state != self.previous:
+            self.log.write(json.dumps(dict(mono=now, valid=state[0], moving=state[1],
+                                           healthy=state[2], linear=linear, angular=angular))+"\n")
+        self.previous = state
+
+
+if __name__ == "__main__":
+    rclpy.init()
+    node = Receiver()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    finally:
+        node.pub.publish(GzTwist())

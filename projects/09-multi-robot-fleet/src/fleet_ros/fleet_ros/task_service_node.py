@@ -95,6 +95,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_srvs.srv import Trigger
+from std_msgs.msg import String
 
 from fleet_interfaces.action import ExecuteLeg
 from fleet_interfaces.msg import RobotState
@@ -190,6 +191,7 @@ class PendingCrossing:
     report_path: str
     started_at: float
     deadline: float
+    driver_id: str = ""
 
 
 @dataclass
@@ -373,7 +375,12 @@ class TaskService(Node):
 
         group = ReentrantCallbackGroup()
         self.leg_clients: dict[str, ActionClient] = {}
+        self._gate_reports = {}
+        self._lost_since = {}
+        self._interlock = self.create_publisher(String, "/fleet/drive_interlock", 1)
         for rid in self.robots:
+            self.create_subscription(String, f"/{rid}/gate_state",
+                                     self._gate_report_cb(rid), 5)
             self.create_subscription(
                 RobotState, f"/{rid}/fleet/state", self._mk_state_cb(rid), 20,
                 callback_group=group,
@@ -461,6 +468,16 @@ class TaskService(Node):
     # ------------------------------------------------------------------ #
     # plumbing
     # ------------------------------------------------------------------ #
+
+    def _gate_report_cb(self, rid):
+        def receive(msg):
+            try:
+                report = json.loads(msg.data)
+            except (TypeError, ValueError):
+                return
+            if isinstance(report, dict):
+                self._gate_reports[rid] = report
+        return receive
 
     def _mk_state_cb(self, rid: str):
         def _cb(msg: RobotState) -> None:
@@ -759,6 +776,7 @@ class TaskService(Node):
 
     def _tick(self) -> None:
         if self._denied:
+            self._interlock.publish(String(data=json.dumps(dict(mono=self._now(), allowed=[]))))
             return
         now = self._now()
         try:
@@ -772,6 +790,13 @@ class TaskService(Node):
             self._watch_orphans(now)
             self._watch_unassignable(now)
             self._complete_charging(now)
+            self._interlock.publish(String(data=json.dumps(dict(
+                mono=self._now(), allowed=[rid for rid in self.robots
+                    if rid not in self.parked and self._fresh(rid, self._now())
+                    and self.states[rid].executing
+                    and not self.ledger.get(self.states[rid].executing).cancel_requested
+                    and self.ledger.get(self.states[rid].executing).state in
+                    (TaskState.ASSIGNED,TaskState.EXECUTING)]))))
         except Exception as exc:  # a dispatching bug must not silently stop the fleet
             # The blanket catch is right -- one bad tick must not kill the node -- but
             # swallowing it whole is not. P5.3 shipped a `ClientGoalHandle` that had no
@@ -827,6 +852,7 @@ class TaskService(Node):
         run = self.runs.get(task_id)
         attempt = run.attempts if run is not None else 0
         command_id = f"{task_id}/r{attempt}/{leg.leg_id}"
+        driver_id = f"staged-{self._epoch}-{time.monotonic_ns()}"
         safe = task_id.replace("/", "_")
         reports = self.state_dir.parent / "crossings"
         reports.mkdir(parents=True, exist_ok=True)
@@ -836,6 +862,7 @@ class TaskService(Node):
             "ros2", "run", "fleet_ros", "staged_crossing",
             "--robot", rid,
             "--direction", direction,
+            "--driver-id", driver_id,
             "--task-id", task_id,
             # The generation is this process's epoch, so a driver left over from a previous
             # life is recognisable by its own report as belonging to one.
@@ -861,7 +888,7 @@ class TaskService(Node):
         item = PendingCrossing(
             robot_id=rid, task_id=task_id, leg=leg, command_id=command_id,
             key=self._crossing_key(task_id, leg), direction=direction, proc=proc,
-            report_path=str(report_path), started_at=now,
+            report_path=str(report_path), started_at=now, driver_id=driver_id,
             deadline=now + self.crossing_timeout_s,
         )
         self.crossings[rid] = item
@@ -935,7 +962,13 @@ class TaskService(Node):
             item = self.crossings[rid]
             code = item.proc.poll()
             state = self.states[rid]
+            report = self._gate_reports.get(rid, {})
+            lease = report.get("lease") or {}
             if (state.executing == item.task_id and self._fresh(rid, now)
+                    and lease.get("driver") == item.driver_id and lease.get("permit")
+                    and lease.get("task") == item.task_id and lease.get("generation") == self._epoch
+                    and report.get("reason") == ReasonCode.PERMIT_EXPIRED.value
+                    and item.started_at <= report.get("gate_mono", 0) <= now
                     and state.gate_reason == ReasonCode.PERMIT_EXPIRED.value
                     and not self.ledger.get(item.task_id).state.terminal):
                 why = f"{rid}: crossing permit expired; operator clearance required"
@@ -1054,6 +1087,8 @@ class TaskService(Node):
                 if handle is None or not getattr(handle, "accepted", False):
                     del self.pending[rid]
                     self.done_commands.add(item.command_id)
+                    if rid in self.parked or self.ledger.get(item.task_id).state.terminal:
+                        continue
                     run = self.runs.get(item.task_id)
                     if run is not None:
                         run.attempts += 1
@@ -1073,6 +1108,8 @@ class TaskService(Node):
                     continue
                 item.result_future = handle.get_result_async()
                 item.stage = "RESULT"
+                if rid in self.parked or self.ledger.get(item.task_id).cancel_requested:
+                    handle.cancel_goal_async()
                 continue
 
             if not item.result_future.done():
@@ -1118,7 +1155,7 @@ class TaskService(Node):
         if run is None:
             return
         task = self.ledger.get(item.task_id)
-        if task.state.terminal:
+        if task.state.terminal or task.state is TaskState.NEEDS_ATTENTION:
             return
         ok = bool(getattr(result, "ok", False))
         detail = str(getattr(result, "message", ""))
@@ -1166,6 +1203,11 @@ class TaskService(Node):
                     f"attempt {run.attempts} of {run.spec.max_attempts}"
                 )
                 return  # same leg re-issued by _issue_legs
+            if reason in (ReasonCode.NAV_FAILED, ReasonCode.LOCALIZATION_STALE):
+                why = f"{item.leg.leg_id}: {detail}"
+                self._park_robot(rid, why)
+                self._park(item.task_id, why, reason=reason)
+                return
             self.machine.fail(item.task_id, now=now, reason=reason,
                               detail=f"{item.leg.leg_id}: {detail}")
             self._emit("failed", item.task_id,
@@ -1468,10 +1510,27 @@ class TaskService(Node):
         for rid in self.robots:
             state = self.states[rid]
             fresh = self._fresh(rid, now)
-            if fresh and not state.fault_code:
-                continue
             task_id = state.executing
-            if not task_id:
+            if not task_id or rid in self.parked:
+                continue
+            if fresh and not state.fault_code:
+                report = self._gate_reports.get(rid)
+                gate_lost = report and now-report.get("gate_mono", 0) > STATE_MAX_AGE_S
+                if not gate_lost and state.position_known:
+                    self._lost_since.pop(rid, None)
+                    continue
+                if now-self._lost_since.setdefault(rid, now) < STATE_MAX_AGE_S:
+                    continue
+                why = "gate reports stale" if gate_lost else "localization stale"
+                self._park_robot(rid, why)
+                self._park(task_id, why, reason=ReasonCode.NAV_FAILED if gate_lost
+                           else ReasonCode.LOCALIZATION_STALE)
+                pending = self.pending.get(rid)
+                if pending and pending.handle:
+                    pending.handle.cancel_goal_async()
+                crossing = self.crossings.pop(rid, None)
+                if crossing:
+                    self._kill_crossing(crossing)
                 continue
             try:
                 task = self.ledger.get(task_id)
@@ -1505,9 +1564,12 @@ class TaskService(Node):
                     park_reason = ReasonCode.PAYLOAD_HELD_NEEDS_ATTENTION
                 self._park(task_id, f"{decision.action}: {decision.detail}",
                            reason=park_reason)
+                self._park_robot(rid, decision.detail)
+                crossing = self.crossings.pop(rid, None)
+                if crossing:
+                    self._kill_crossing(crossing)
                 # A vanished robot must not hold a charge pad or a payload forever.
                 self.chargers.drop_offline(rid, now=now)
-                self.done_commands.clear()
                 self.states[rid].executing = None
 
     def _service_battery(self, now: float) -> None:
@@ -1595,12 +1657,17 @@ class TaskService(Node):
             # second while `_emit("loaded_low_battery_parked")` never happened. That is
             # D-P17-19, and it is why F05's expected result could not occur.
             # `scripts/check_self_attrs.py` now finds this shape by AST.
+            from math import hypot
+            spec = self.cfg.robots[rid]
+            radius = hypot(spec.footprint_length_m, spec.footprint_width_m) / 2
+            # Only the current position is reachable without further driving.
+            # Do not declare arrival at a station selected on paper.
+            here = (state.x, state.y)
+            clear = all(state.distance_to(self.cfg.stations[c].x, self.cfg.stations[c].y)
+                        > radius + .15 for c in self.cfg.chargers)
             park = legal_park_point(
-                (state.x, state.y, 0.0),
-                self._park_candidates(),
-                footprint_radius_m=float(self.cfg.footprint_margin_m or 0.30),
-                reachable=self._reachable_park_candidates(state),
-            )
+                (*here, state.yaw), [here] if clear else [],
+                footprint_radius_m=radius, reachable=[here])
 
         record = {
             "action": decision.action,
@@ -1614,16 +1681,16 @@ class TaskService(Node):
         self.loaded_battery[rid] = record
 
         if decision.action == ACTION_PARK_AND_ATTEND:
-            # Parking is what actually stops the drive. `parked` is consulted by the
-            # driver dispatch path, so setting it here is the difference between
-            # "the fleet decided to stop" and "the robot stopped".
-            self._park_robot(
-                rid,
-                "CRITICAL battery while carrying "
-                f"{carried}: CONTRACTS section 5 forbids auto-unload, "
-                f"{'parking at ' + str(park['park_at']) if park and park.get('park_at') else 'holding position'}"
-                " and raising the task for attention",
-            )
+            why = f"CRITICAL battery while carrying {carried}: hold position, await operator"
+            self._park_robot(rid, why)
+            self._park(state.executing, why, reason=ReasonCode.PAYLOAD_HELD_NEEDS_ATTENTION)
+            crossing = self.crossings.pop(rid, None)
+            if crossing:
+                self._kill_crossing(crossing)
+                self.done_commands.add(crossing.command_id)
+            pending = self.pending.get(rid)
+            if pending and pending.handle is not None:
+                pending.handle.cancel_goal_async()
             self._emit("loaded_low_battery_parked", rid, record)
             return
 
@@ -1929,6 +1996,9 @@ class TaskService(Node):
                 # A crossing IS this robot's live command generation while it runs, so no leg
                 # may be issued beside it (CONTRACTS section 4).
                 continue
+            # Unknown location cannot justify deciding that a leg is local.
+            if not self.states[rid].position_known or not self._fresh(rid, now):
+                continue
             run = self.runs.get(task_id)
             if run is None:
                 # A task from a previous life, or one parked during reconcile.
@@ -2133,7 +2203,7 @@ class TaskService(Node):
 def main(argv=None) -> None:
     rclpy.init(args=argv)
     node = TaskService()
-    executor = MultiThreadedExecutor()
+    executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     try:
         executor.spin()

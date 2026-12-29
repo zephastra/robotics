@@ -49,6 +49,81 @@ def test_missing_evidence_never_proves_stop():
     assert not batch.f10_stop([], 10, "0")["confirmed"]
 
 
+def test_drive_receiver_rejects_stale_and_pre_stop_commands():
+    from fleet_core.drive_guard import DriveGuard
+    guard = DriveGuard()
+    assert guard.output(0) == (0,0)
+    guard.health("adapter", 1)
+    guard.health("dispatch", 1)
+    guard.command(1, .15, -.3)
+    assert guard.output(1.1) == (.15,-.3)
+    assert guard.output(1.31) == (0,0)
+    guard.command(5, .2, 0)
+    assert guard.output(5) == (0,0)
+    guard.health("adapter", 5.1)
+    guard.health("dispatch", 5.2)
+    assert guard.output(5.2) == (0,0)
+    guard.command(5.3, .1, 0)
+    assert guard.output(5.4) == (.1,0)
+    guard.health("dispatch", 5.41, False)
+    guard.command(5.42, .15, .1)
+    assert guard.output(5.43) == (0,0)
+
+
+def test_continuity_requires_native_trace_and_lock():
+    from fleet_evaluation.judge import retained_occupancy
+    pad = dict(state="UNKNOWN", owner=None, epoch=1, transition=0)
+    blocked = dict(pad, state="BLOCKED", transition=1)
+    grant = dict(pad, state="RESERVED", owner="a", holder="r01",
+                 generation=1, permit_id="p", deadline=2)
+    expired = dict(pad, transition=1, blocked_reason="permit expired without clearance")
+    def check(history, initial=False, gaps=False, left=False):
+        frames = [dict(ns=i*50000000, mono=i/20, poses={"r01":[0,0,0]})
+                  for i in range(61)]
+        if gaps:
+            del frames[41:44]
+        if left:
+            frames[48]["poses"]["r01"][0] = 1
+        return retained_occupancy([(i+1, True, h) for i,h in enumerate(history)],
+                                  frames, "r01", lambda p: p[0] == 0, initial)
+    assert check([pad, blocked, blocked], True) == "INITIAL_LOCK"
+    assert not check([pad, blocked, blocked])
+    assert not check([blocked, dict(pad, state="FREE"), blocked], True)
+    assert not check([blocked, grant, blocked], True)
+    assert check([grant, expired, expired]) == "EXPIRED_HOLD"
+    for bad in (dict(grant, holder="r02"), dict(grant, generation=None),
+                dict(grant, deadline=5), dict(grant, permit_id=None)):
+        assert not check([bad, expired, expired])
+    assert not check([grant, expired, grant])
+    assert not check([grant, expired, expired], left=True)
+    assert not check([grant, expired, expired], gaps=True)
+    assert not check([grant, expired, dict(expired, received=1)])
+    assert not check([grant, expired, dict(expired, transition=None)])
+    assert not check([grant, expired, pad])
+    assert not check([dict(pad, transition=0), dict(blocked, transition=3),
+                      dict(blocked, transition=3)], True)
+    assert check([dict(pad, transition=0), dict(blocked, transition=1),
+                  dict(blocked, transition=1)], True) == "INITIAL_LOCK"
+
+
+def test_loaded_stop_needs_one_second_of_real_motion_evidence():
+    frames = [dict(ns=i*50000000, poses={"r01":[0,0,0]}) for i in range(21)]
+    assert batch.stationary_tail(frames, "r01")
+    assert not batch.stationary_tail(frames[:-1], "r01")
+    assert not batch.stationary_tail(frames, "r02")
+    frames[10]["poses"]["r01"][0] = .1
+    assert not batch.stationary_tail(frames, "r01")
+
+
+def test_only_missing_pre_spawn_prefix_is_excluded(tmp_path):
+    import json
+    path = tmp_path / "stream"
+    for missing, ok in [(0, True), (1, False), (3, False)]:
+        path.write_text("".join(json.dumps(dict(ns=i*50000000, mono=i,
+             poses={} if i==missing else {"r01":[1,2,0]}))+"\n" for i in range(5)))
+        assert batch.stream_audit(path, ["r01"], ready=2)["continuous"] is ok
+
+
 @pytest.mark.parametrize("sequence,expected", [
     ([True, True, True], "RETAINED"),
     ([False, True, True], "ENTRY"),

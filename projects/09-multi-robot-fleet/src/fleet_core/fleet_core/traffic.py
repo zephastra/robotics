@@ -139,6 +139,12 @@ class CrossingManager:
     # config reload can never silently reset an occupancy belief.
     _state: dict[str, ResourceState] = field(default_factory=dict)
     _block_reason: dict[str, str] = field(default_factory=dict)
+    _changes: dict[str, int] = field(default_factory=dict)
+
+    def _transition(self, name, state):
+        if self._state.get(name) != state:
+            self._changes[name] = self._changes.get(name, 0) + 1
+        self._state[name] = state
     # task_id -> the bundle it was last granted. Kept so a refusal can say
     # "your permit lapsed" rather than the useless "you have no permit" -- same
     # code path, very different diagnosis.
@@ -206,6 +212,7 @@ class CrossingManager:
             rid = self.rid(name)
             out[name] = {
                 "state": self.state_of(name).value,
+                "transition": self._changes.get(name, 0),
                 "owner": self.book.owner_of(rid),
                 "generation": self.book.generation_of(rid),
                 "queue": self.book.queue(rid),
@@ -475,7 +482,7 @@ class CrossingManager:
             self._granted_bundle[task_id] = names
             self._granted_expiry[task_id] = res.permit.expires_at
             for n in names:
-                self._state[n] = ResourceState.RESERVED
+                self._transition(n, ResourceState.RESERVED)
                 self._block_reason.pop(n, None)
         return res
 
@@ -516,7 +523,7 @@ class CrossingManager:
         if not region.box_overlap(corners):
             return False
         for n in names:
-            self._state[n] = ResourceState.OCCUPIED
+            self._transition(n, ResourceState.OCCUPIED)
         return True
 
     def observe(self, pose: tuple[float, float, float], *, length_m: float, width_m: float) -> None:
@@ -652,7 +659,7 @@ class CrossingManager:
                 if name in touched:
                     continue
                 if ResourceId(spec.kind, spec.name) in permit.resources:
-                    self._state[name] = ResourceState.UNKNOWN
+                    self._transition(name, ResourceState.UNKNOWN)
                     self._block_reason[name] = "permit expired without clearance"
                     touched.append(name)
         return tuple(touched)
@@ -660,7 +667,7 @@ class CrossingManager:
     def block(self, name: str, reason: str) -> None:
         if not reason:
             raise ValueError("block requires a reason")
-        self._state[name] = ResourceState.BLOCKED
+        self._transition(name, ResourceState.BLOCKED)
         self._block_reason[name] = reason
 
     def mark_verified_free(self, name: str, *, source: str) -> None:
@@ -687,7 +694,7 @@ class CrossingManager:
         # exactly the failure this module exists to prevent. The start-up sweep never
         # noticed, because at that point nothing has been marked unknown yet.
         self.book.confirm_clear(resources=(self.rid(name),), proof=source)
-        self._state[name] = ResourceState.FREE
+        self._transition(name, ResourceState.FREE)
         self._block_reason.pop(name, None)
 
     def adopt_permit(
@@ -729,7 +736,7 @@ class CrossingManager:
         self._granted_bundle[task_id] = names
         self._granted_expiry[task_id] = expires_at_wall
         for n in names:
-            self._state[n] = ResourceState.RESERVED
+            self._transition(n, ResourceState.RESERVED)
             self._block_reason.pop(n, None)
 
     # ------------------------------------------------------------------ #
@@ -762,7 +769,7 @@ class CrossingManager:
         if hits:
             for n in names:
                 if self.state_of(n) not in (ResourceState.UNKNOWN, ResourceState.BLOCKED):
-                    self._state[n] = ResourceState.CLEARING
+                    self._transition(n, ResourceState.CLEARING)
             return ClearanceOutcome(
                 cleared=False,
                 reason=ReasonCode.CLEARANCE_NOT_PROVEN,
@@ -802,7 +809,7 @@ class CrossingManager:
             proof=f"{source}: (x={pose[0]:.3f}, y={pose[1]:.3f}, yaw={pose[2]:.3f}) outside every rectangle",
         )
         for n in names:
-            self._state[n] = ResourceState.FREE
+            self._transition(n, ResourceState.FREE)
             self._block_reason.pop(n, None)
         # The leg is over. Forgetting the grant here means a later incursion by
         # the same task is reported as 'no permit' rather than as a permit that

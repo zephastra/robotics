@@ -81,6 +81,11 @@ def _launch_setup(context, *args, **kwargs):
         actions.append(SetEnvironmentVariable("GZ_SIM_RESOURCE_PATH", joined))
 
     gz_cmd = ["gz", "sim", "-r", "-s", "-v", verbosity]
+    sim_cpus = os.environ.get("FLEET009_SIM_CPUS")
+    if sim_cpus:
+        if not all(v.isdecimal() for v in sim_cpus.split(",")):
+            raise ValueError("FLEET009_SIM_CPUS must list numeric CPU ids")
+        gz_cmd = ["taskset", "-c", sim_cpus] + gz_cmd
     if headless:
         gz_cmd.append("--headless-rendering")
     gz_cmd.append(world)
@@ -89,10 +94,9 @@ def _launch_setup(context, *args, **kwargs):
 
     if start_clock:
         actions.append(Node(
-            package="ros_gz_bridge",
-            executable="parameter_bridge",
+            package="fleet_ros",
+            executable="sim_clock",
             name="clock_bridge",
-            arguments=["/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock"],
             output="screen",
         ))
 

@@ -391,7 +391,9 @@ class GateNode(Node):
         self.create_service(Trigger, "estop_reset", self._srv_reset)
         self.create_service(Trigger, "gate_report", self._srv_report)
 
-        self.timer = self.create_timer(self.dt_nominal, self._tick)
+        from rclpy.clock import Clock, ClockType
+        self.timer = self.create_timer(self.dt_nominal, self._tick,
+                                       clock=Clock(clock_type=ClockType.STEADY_TIME))
 
         if bool(p("verify_solo_publisher").value):
             self.create_timer(
@@ -736,6 +738,8 @@ class GateNode(Node):
         self._zguard.reassign(
             task_id=msg.task_id, boot_id=msg.boot_id, revision=int(msg.revision),
             generation=int(msg.generation), epoch=int(msg.epoch))
+        self._lease_identity = dict(driver=msg.boot_id, task=msg.task_id,
+                                    generation=int(msg.generation), permit=msg.permit_id)
         # Keep the legacy PermitView path consistent with what was just adopted, so
         # the two paths cannot disagree about what this robot holds.
         self._permit = PermitView(
@@ -847,6 +851,7 @@ class GateNode(Node):
             "permit_messages_seen": self._permits_seen,
             "permit_grants_seen": self._granted_seen,
             "permit_adopted": self._adopted_once,
+            "lease": getattr(self, "_lease_identity", {}),
             # The pose this verdict was computed from, and how old it was. Without it a reader
             # has to reconstruct the gate's frame from the recorder, whose odometry has its
             # origin at the spawn pose -- comparing that to a map-frame rectangle translates
@@ -951,9 +956,10 @@ class GateNode(Node):
 
     def destroy_node(self) -> bool:
         decision = self.gate.shutdown(wall_now=self._now())
-        for _ in range(5):
-            self.pub.publish(Twist())
-        self.get_logger().warning(decision.detail)
+        if rclpy.ok():
+            for _ in range(5):
+                self.pub.publish(Twist())
+            self.get_logger().warning(decision.detail)
         return super().destroy_node()
 
 
@@ -962,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
     node = GateNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

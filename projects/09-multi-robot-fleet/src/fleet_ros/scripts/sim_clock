@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Relay real Gazebo clock observations at up to 100 Hz of simulation time."""
+from gz.transport import Node as Transport
+from gz.msgs.clock_pb2 import Clock as GazeboClock
+from rosgraph_msgs.msg import Clock
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+import rclpy
+
+
+class ClockBridge(Node):
+    def __init__(self):
+        super().__init__("clock_bridge")
+        self.pub = self.create_publisher(Clock, "/clock", QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.previous = None
+        self.source = Transport()
+        self.source.subscribe(GazeboClock, "/clock", self.forward)
+
+    def forward(self, stamp):
+        ns = stamp.sim.sec*1000000000 + stamp.sim.nsec
+        if self.previous is not None and 0 <= ns-self.previous < 10000000:
+            return
+        msg = Clock()
+        msg.clock.sec, msg.clock.nanosec = stamp.sim.sec, stamp.sim.nsec
+        self.previous = ns
+        self.pub.publish(msg)
+
+
+if __name__ == "__main__":
+    rclpy.init()
+    node = ClockBridge()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass

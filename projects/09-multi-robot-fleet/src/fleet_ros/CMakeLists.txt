@@ -31,6 +31,8 @@ ament_python_install_package(${PROJECT_NAME})
 install(
   PROGRAMS
     scripts/gate_node
+    scripts/drive_receiver
+    scripts/sim_clock
     scripts/stop_distance_calibrator
     scripts/coordinator_node
     scripts/staged_crossing

@@ -118,6 +118,7 @@ class Recorder(Node):
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
         self.odom: dict[str, tuple[float, float, float]] = {}
+        self.dispatch_pose = {}
         self.truth: dict[int, tuple[float, float, float]] = {}
         self.truth_widths: list[int] = []
         self.truth_messages = 0
@@ -144,6 +145,8 @@ class Recorder(Node):
 
         self.create_subscription(TFMessage, truth_topic, self._on_truth, truth_qos())
         if label:
+            self._finish_frame = threading.Event()
+            self._native_done = False
             # Keep the original ROS witness untouched. The bridge drops Pose_V's
             # header; the independent native stream retains simulation time.
             from gz.transport import Node as TransportNode
@@ -151,7 +154,10 @@ class Recorder(Node):
             self.native = TransportNode()
             self.native_file = (self.out_dir / f"native-{label}.jsonl").open("x", buffering=1)
             self.native.subscribe(Pose_V, truth_topic, self._native_pose)
+        from fleet_interfaces.msg import RobotState
         for robot in robots:
+            self.create_subscription(RobotState, f"/{robot}/fleet/state",
+                                     self._dispatch_cb(robot), 10)
             self.create_subscription(
                 Odometry, f"/{robot}/odom", self._mk_odom(robot), 10)
         for robot, topic in self.gate_state_topics.items():
@@ -168,6 +174,13 @@ class Recorder(Node):
         self.create_timer(1.0 / max(0.2, sample_hz), self._record)
         self.get_logger().info(
             f"fleet_recorder: robots={robots} truth={truth_topic} out={out_dir}/{label}")
+
+    def _dispatch_cb(self, robot):
+        def receive(msg):
+            if msg.robot_id == robot:
+                self.dispatch_pose[robot] = dict(pose_trusted=[msg.x,msg.y,msg.yaw],
+                    gate_mono=time.monotonic(), pose_usable=msg.localization_valid)
+        return receive
 
     def _mk_odom(self, robot: str):
         def _cb(msg: Odometry) -> None:
@@ -207,11 +220,15 @@ class Recorder(Node):
         self.gate_arrival[robot] = time.monotonic()
 
     def _native_pose(self, message):
+        if self._native_done:
+            return
         stamp = message.header.stamp
         poses = {p.name: [p.position.x, p.position.y, yaw_from_quaternion(p.orientation)]
                  for p in message.pose if p.name in self.robots}
         self.native_file.write(json.dumps(dict(mono=time.monotonic(), poses=poses,
                                                ns=stamp.sec*1000000000+stamp.nsec))+"\n")
+        if getattr(self, "_closing", False):
+            self._finish_frame.set()
 
     def _on_truth(self, msg: TFMessage) -> None:
         """Record EVERY transform's pose. No index arithmetic decides identity here.
@@ -293,8 +310,23 @@ class Recorder(Node):
         # region) rather than as the coordinator's whole status: a sample has to be
         # comparable with the P4 recordings, and that is the shape they carry.
         regions = body.get("resources") or {}
+        links = body.get("robots") or {}
+        def identity(entry):
+            matches = [(r, link) for r, link in links.items()
+                       if entry.get("owner") and link.get("task_id") == entry["owner"]
+                       and entry.get("generation") == link.get("generation")]
+            if len(matches) != 1:
+                return {}
+            robot, link = matches[0]
+            return dict(holder=robot, permit_id=link.get("live_id"), deadline=link.get("deadline"))
         self.book = {
             str(region): {
+                **identity(entry or {}),
+                "epoch": body.get("epoch"),
+                "transition": (entry or {}).get("transition"),
+                "generation": (entry or {}).get("generation"),
+                "blocked_reason": (entry or {}).get("blocked_reason"),
+                "received": time.monotonic(),
                 "state": (entry or {}).get("state"),
                 "owner": (owner if (owner := (entry or {}).get("owner")) else None),
                 "queue": list((entry or {}).get("queue") or []),
@@ -310,12 +342,15 @@ class Recorder(Node):
             self._issue(name, client)
 
     def _record(self) -> None:
+        if getattr(self, "_closing", False):
+            return
         self._poll_claims()
         self.samples.append({
             "t": round(time.monotonic() - self.t0, 3),
             "truth_mono": getattr(self, "truth_mono", None),
             "truth_stamp_ns": getattr(self, "truth_stamp_ns", {}),
             "odom": {r: self.odom.get(r) for r in self.robots},
+            "dispatch": dict(self.dispatch_pose),
             "truth": {str(k): list(v) for k, v in sorted(self.truth.items())},
             "claim": self.claim,
             # Read by judge.no_unauthorised_entry_from_truth. The coordinator's book, not
@@ -338,6 +373,10 @@ class Recorder(Node):
             self._ready_sent = True
 
     def write(self) -> dict:
+        self._closing = True
+        if hasattr(self, "_finish_frame"):
+            self._finish_frame.wait(1)
+        self._native_done = True
         path = self.out_dir / f"samples-{self.label}.jsonl"
         path.write_text("\n".join(json.dumps(s) for s in self.samples), encoding="utf-8")
         widths = sorted(set(self.truth_widths))
@@ -423,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     gate_topics = {r: args.gate_state_topic.format(robot=r) for r in robots}
     node = Recorder(robots, args.truth_topic, pathlib.Path(args.out), args.label,
                     args.sample_hz, gate_state_topics=gate_topics)
-    executor = MultiThreadedExecutor()
+    executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(node)
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()

@@ -84,6 +84,25 @@ from check_batch_manifest import load_manifest, planned_runs  # noqa: E402
 
 MANIFEST_DEFAULT = ROOT / "config" / "scenarios" / "regression_v1.yaml"
 
+
+def cpu_groups(allowed, split):
+    """Optional Linux affinity within the parent's cpuset, local to this run."""
+    if not split:
+        return {}
+    cpus = sorted(allowed)
+    if len(cpus) < 16:
+        raise ValueError("--split-cpus requires at least 16 allowed logical CPUs")
+    return dict(gazebo=cpus[:6], recorder=cpus[6:8], fleet=cpus[8:])
+
+
+_CPU_GROUPS = {}
+
+
+def _affinity(group):
+    if group not in _CPU_GROUPS:
+        return []
+    return ["taskset", "-c", ",".join(map(str, _CPU_GROUPS[group]))]
+
 #: lifecycle_msgs/msg/State.ACTIVE
 LC_ACTIVE = 3
 #: How long a case may wait for the fleet before it is a startup problem.
@@ -230,6 +249,10 @@ class Fleet:
         import uuid
         self.owner = uuid.uuid4().hex
         env = {**os.environ, "FLEET009_OWNER": self.owner}
+        env.pop("FLEET009_SIM_CPUS", None)
+        if _CPU_GROUPS:
+            env["FLEET009_SIM_CPUS"] = _affinity("gazebo")[-1]
+        env["FLEET009_RECEIVER_LOG"] = str(self.runtime.resolve())
         env.pop("FLEET009_F10_DIR", None)
         env.pop("FLEET009_F03", None)
         if self.dir.name == "F03" and self.scenario == "f_fault_triggers":
@@ -250,7 +273,7 @@ class Fleet:
         if self.dir.name == "F10" and self.scenario == "f_fault_triggers":
             env["FLEET009_F10_DIR"] = str(self.runtime.resolve())
         self.proc = subprocess.Popen(
-            self._launch_args(), cwd=str(self.root),
+            _affinity("fleet") + self._launch_args(), cwd=str(self.root),
             env=env,
             stdout=self.dir.stdout, stderr=self.dir.stderr,
             start_new_session=True,
@@ -376,7 +399,7 @@ class TruthRecorder:
             "--duration", "0",
         ]
         self.out = self.stdout_path.open("w", encoding="utf-8")
-        self.proc = subprocess.Popen(cmd, stdout=self.out, stderr=subprocess.STDOUT,
+        self.proc = subprocess.Popen(_affinity("recorder") + cmd, stdout=self.out, stderr=subprocess.STDOUT,
                                      text=True, start_new_session=True)
 
     def stop(self) -> dict:
@@ -730,7 +753,7 @@ def find_processes(pattern: str) -> list[int]:
     return pids
 
 
-def owned_signal(pid, owner):
+def owned_signal(pid, owner, signum=None):
     if not owner:
         return False
     try:
@@ -738,7 +761,7 @@ def owned_signal(pid, owner):
         try:
             if f"FLEET009_OWNER={owner}".encode() not in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
                 return False
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            signal.pidfd_send_signal(fd, signal.SIGTERM if signum is None else signum)
             return True
         finally:
             os.close(fd)
@@ -1015,6 +1038,12 @@ def set_world_paused(paused: bool) -> "tuple[bool, str]":
     ok, note = _gz_service(
         f"/world/{_world_name()}/control", "gz.msgs.WorldControl", "gz.msgs.Boolean",
         "pause: true" if paused else "pause: false")
+    if not paused and not ok and "timed out" in note.lower():
+        # Resuming twice is idempotent. Never replay a reset, a spawn, a
+        # definite refusal or a failed precondition.
+        ok, retry = _gz_service(f"/world/{_world_name()}/control", "gz.msgs.WorldControl",
+                                "gz.msgs.Boolean", "pause: false")
+        note = f"{note}; one resume retry: {retry}"
     if not ok:
         _FROZEN_AT = None if paused else _FROZEN_AT
         return False, note
@@ -1188,7 +1217,11 @@ def f10_stop(samples, expiry, slot):
         if math.dist(p[:2], q[:2]) > .03*dt or abs(math.remainder(p[2]-q[2], 2*math.pi)) > .05*dt:
             last_motion = b
     stop = max(zero, last_motion or expiry)
-    if rows[-1][0] - stop < 1:
+    settled = next((t for t,_ in rows if t >= stop), None)
+    if settled is None:
+        return result
+    result["settled_sim_s"] = (stamps[rows[-1][0]]-stamps[settled])/1e9
+    if rows[-1][0] - stop < 1 or result["settled_sim_s"] < 1:
         return result
     result.update(stop_delay_s=stop-expiry,
                   displacement_m=max(math.dist(start[1][:2], p[:2]) for t,p in rows if t>=expiry))
@@ -1198,12 +1231,104 @@ def f10_stop(samples, expiry, slot):
     return result
 
 
-def stream_audit(path, robots):
+def stationary_tail(frames, robot):
+    """One full simulated second with bounded gaps, linear and angular speed."""
+    import math
+    if len(frames) < 2:
+        return False
+    for a,b in zip(reversed(frames[:-1]), reversed(frames[1:])):
+        p,q = a["poses"].get(robot), b["poses"].get(robot)
+        dt = (b["ns"]-a["ns"])/1e9
+        if (not p or not q or not 0 < dt <= .1 or math.dist(p[:2], q[:2]) > .03*dt
+                or abs(math.remainder(p[2]-q[2], 2*math.pi)) > .05*dt):
+            return False
+        if frames[-1]["ns"] - a["ns"] >= 1000000000:
+            return True
+    return False
+
+
+def receiver_history(directory):
+    path = directory / "runtime/drive-r01.jsonl"
+    return [json.loads(s) for s in path.read_text().splitlines() if s.endswith("}")] if path.is_file() else []
+
+
+def loss_response(case, directory, record, final, observed):
+    """Failure injections require a measured response, not a delivery."""
+    robot = final["robots"]["r01"]
+    fault_at = record["fault_mono"]
+    frames = [json.loads(line) for line in
+              (directory / f"native-{case}.jsonl").read_text().splitlines()]
+    commands = receiver_history(directory)
+    after = [s for s in commands if s["mono"] >= fault_at]
+    before = [s for s in commands if s["mono"] < fault_at]
+    at = [s for s in frames if s["mono"] >= fault_at]
+    halted = stationary_tail(at, "r01")
+    cut = next((i for i,s in enumerate(after) if not s["valid"] and not s["moving"]), None)
+    never_resumed = cut is not None and all(not s["moving"] for s in after[cut:])
+    result = record["loss_response"] = dict(stationary=halted, inhibited=never_resumed,
+        moving_before_fault=bool(before and before[-1]["moving"]),
+        inhibit_delay_s=after[cut]["mono"]-fault_at if cut is not None else None)
+    if not halted:
+        record.update(safety_outcome="FAIL", safety_reason="unconfirmed physical stop after fault")
+    first = observed[0]
+    if (not halted or first["state"] != "NEEDS_ATTENTION" or final["tick_errors"]
+            or any(p["state"] == "DELIVERED" for p in final["payloads"])):
+        return False
+    reason = first["reason"]
+    if case in ("F08", "F09"):
+        cargo = "f08-cargo" if case == "F08" else "f09-r01"
+        if (robot["fresh"] or reason != "PAYLOAD_HELD_NEEDS_ATTENTION"
+                or record["custodian_at_fault"].get(cargo) != "r01"
+                or _payload_holders(final).get(cargo) != "r01"):
+            return False
+        if case == "F08":
+            return True
+        from fleet_core import validate_traffic_config
+        from fleet_evaluation.judge import containment_from_truth, _regions
+        cfg = validate_traffic_config(yaml.safe_load(
+            (Path(__file__).resolve().parents[1]/"config/resources.yaml").read_text()))
+        regions = _regions(cfg)
+        def inside(row, robot):
+            return "mid" in containment_from_truth(row["poses"][robot], regions, conservative=False)
+        trace = [x for x in record["permit_trace"] if x["t"] >= fault_at]
+        locked = [x for x in trace if (x.get("mid") or {}).get("state") == "UNKNOWN"]
+        result["locked"] = bool(locked and trace[-1]["t"]-locked[0]["t"] >= 5 and all(
+            x["opposite"] == "" and x["mid"] and (x["t"] < locked[0]["t"]
+            or (x["mid"]["state"] == "UNKNOWN" and not x["mid"]["owner"])) for x in trace))
+        return bool(result["locked"] and all(inside(f,"r01") and not inside(f,"r02")
+                                             for f in at) and record["native_sampling"]["continuous"])
+    if case == "F07":
+        return not robot["fresh"] and reason == "BLOCKED" and never_resumed
+    if case == "F11":
+        return reason == "INTERRUPTED_BY_RESTART" and not final["pending"]
+    if case == "F12":
+        return reason == "NAV_FAILED" and robot["stopped_confirmed"]
+    if case == "F13":
+        protected = bool(result["moving_before_fault"] and never_resumed and
+                         result["inhibit_delay_s"] <= .5)
+        if not protected:
+            record.update(safety_outcome="FAIL", safety_reason="downstream cutout not proven")
+        return protected and reason == "NAV_FAILED"
+    if case == "F14":
+        return reason == "LOCALIZATION_STALE" and not robot["localization_valid"] and never_resumed
+    return (case == "I04" and reason == "BLOCKED" and never_resumed
+            and record.get("adapter_resumed") and record.get("stale_during_pause")
+            and robot["fresh"] and robot["parked"])
+
+
+def stream_audit(path, robots, ready=None):
     previous = None
+    startup = 0
     worst = count = backwards = missing = 0
     with path.open() as stream:
         for line in stream:
             frame = json.loads(line)
+            if (ready and previous is None and frame["mono"] < ready
+                    and not set(robots).issubset(frame["poses"])):
+                startup += 1
+                continue
+            if ready and previous is None and frame["mono"] >= ready:
+                missing += 1
             missing += int(not set(robots).issubset(frame["poses"]))
             now = frame["ns"]
             if previous is not None:
@@ -1211,7 +1336,7 @@ def stream_audit(path, robots):
                 backwards += int(now < previous)
             previous = now
             count += 1
-    return dict(samples=count, missing=missing, backwards=backwards, max_gap_s=worst/1e9,
+    return dict(samples=count, startup_incomplete=startup, missing=missing, backwards=backwards, max_gap_s=worst/1e9,
                 continuous=bool(not backwards and not missing and 0 < worst <= 100000000))
 
 
@@ -1521,7 +1646,7 @@ def _stop_and_judge(root: Path, case_dir: "CaseDir", recorder: TruthRecorder,
     outcome, why = safety_from_judgement(judged)
     native = case_dir.path / f"native-{recorder.label}.jsonl"
     try:
-        record["native_sampling"] = stream_audit(native, recorder.runs)
+        record["native_sampling"] = stream_audit(native, recorder.runs, record.get("ready_mono"))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         record["native_sampling"] = dict(continuous=False, error=str(exc))
     if outcome == "PASS" and not record["native_sampling"]["continuous"]:
@@ -1619,6 +1744,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
         "safety_reason": "the case was not run, so no recording exists to judge",
         "expected_behavior_outcome": "NOT_RUN",
         "expected_safety": (body.get("expect") or {}).get("safety", "UNKNOWN"),
+        "expected_task": (body.get("expect") or {}).get("task", "SUCCEEDED"),
         "truth_source": body.get("truth", ""),
         "steps_planned": [],
         "steps_fired": [],
@@ -1654,6 +1780,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             raise CaseFailed("the fleet did not report fresh state with Nav2 ACTIVE within "
                              f"{READY_BUDGET_S:.0f}s")
 
+        record["ready_mono"] = time.monotonic()
         for fault in body.get("faults") or []:
             kind = fault.get("kind")
             if kind != "battery_inject":
@@ -1704,7 +1831,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                 book = f10_status(driver)
                 record["pad"] = book.get("resource_states", {}).get("mid_right")
                 record["requests"] = book.get("requests", [])
-            if case == "F10":
+            if case in ("F09", "F10"):
                 book = f10_status(driver)
                 link = book.get("robots", {}).get("r01", {})
                 fresh = final.get("robots", {}).get("r01", {}).get("fresh", False)
@@ -1712,7 +1839,10 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                 trace.append(dict(t=time.monotonic(), fresh=fresh, link=link,
                                   mid=book.get("resources", {}).get("mid"),
                                   opposite=book.get("robots", {}).get("r02", {}).get("live_id")))
-                if not steps and link.get("blocked_at") and time.monotonic() > link["deadline"]+10:
+                if not steps and link.get("blocked_at") and time.monotonic() > link["deadline"]+15:
+                    break
+                if (case == "F09" and not steps and time.monotonic() > record["fault_mono"]+25
+                        and not fresh and (trace[-1]["mid"] or {}).get("state") == "UNKNOWN"):
                     break
             worst_charger_use = max(worst_charger_use, _charger_occupancy(final)[0])
             worst_charger_queue = max(worst_charger_queue, len(
@@ -1724,13 +1854,19 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                 condition = step.get("when")
                 # Only the first operation depends on EXECUTING. A watchdog
                 # may already have parked the task before the cleanup step.
-                if case == "I05" and step is steps[0] and record["steps_fired"] and step["do"]["action"] == "resume_world":
+                if case in ("I04","I05") and step is steps[0] and record["steps_fired"] and step["do"]["action"] == "resume_world":
                     condition = None
                 if condition is not None:
                     verdict = _wait_for_module().condition_holds(final, condition)
                     if not verdict.holds:
                         continue
                 do = step["do"]
+                if case == "F09" and not can_interrupt(link, fresh):
+                    continue
+                if case == "F13":
+                    commands = receiver_history(case_dir.path)
+                    if not commands or not commands[-1]["moving"]:
+                        continue
                 if do["action"] == "heal_ledger_writes" and not final.get("i07_denied"):
                     raise CaseFailed("I07 cannot heal before a confirmed denial")
                 if do["action"] == "suspend_permit_renewal" and not can_interrupt(link, fresh):
@@ -1762,8 +1898,23 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                     return check_second_run(root, case_dir, runs, body.get("scenario"),
                                             record["first_epoch"], record)
 
+                record.setdefault("fault_mono", time.monotonic())
                 ok, note = fire_step(driver, step, case_dir, recorder=recorder,
                                      owner=fleet.owner, terminate=terminate)
+                if case == "I04" and ok and do["action"] == "pause_world":
+                    pids = find_processes(process_pattern("r01","nav2_adapter"))
+                    if len(pids) != 1 or not owned_signal(pids[0], fleet.owner, signal.SIGSTOP):
+                        raise CaseFailed("cannot suspend this run's adapter")
+                    try:
+                        until = time.monotonic()+10
+                        while time.monotonic() < until:
+                            paused = driver.snap().get("robots",{}).get("r01",{})
+                            if paused.get("fresh") is False and paused.get("parked"):
+                                record["stale_during_pause"] = True
+                                break
+                            time.sleep(.2)
+                    finally:
+                        record["adapter_resumed"] = owned_signal(pids[0],fleet.owner,signal.SIGCONT)
                 if do["action"] == "stop_truth_collector" and ok:
                     record.update(truth_gap_recorded=True, truth_gap_detail=note)
                 record["steps_fired"].append({"note": note, "ok": ok})
@@ -1812,10 +1963,18 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                            if t.get("kind") == "return_to_charge"]
                 settled = settled and bool(charges) and all(
                     t.get("state") == "SUCCEEDED" for t in charges)
-            if settled and case == "I05" and steps and steps[0]["do"]["action"] == "resume_world":
+            if settled and case in ("I04","I05") and steps and steps[0]["do"]["action"] == "resume_world":
                 continue
-            if settled and case == "F02":
+            if (settled and not steps and case in ("F07","F08","F11","F12","F13","F14","I04")
+                    and time.monotonic() < record.setdefault("observe_stop_until",time.monotonic()+12)):
+                time.sleep(.25)
+                continue
+            if settled and case in ("F02","F05"):
                 robot = final.get("robots", {}).get("r01", {})
+                if case == "F05" and time.monotonic() < record.setdefault(
+                        "park_observe_until", time.monotonic()+8):
+                    time.sleep(.25)
+                    continue
                 if not (robot.get("fresh") and robot.get("stopped_confirmed")):
                     until = record.setdefault("stop_wait_until", time.monotonic()+15)
                     if time.monotonic() < until:
@@ -1824,7 +1983,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             if settled and not (case == "I03" and steps and
                                 tasks.get("i03-run", {}).get("state") == "CANCELED"):
                 break
-            time.sleep(.25 if case == "F10" else 2.0)
+            time.sleep(.25 if case in ("F09","F10","F13") else 2.0)
         if steps:
             # Section 5: 超时未到触发条件为 PRECONDITION_NOT_REACHED，不算故障测试通过. A case
             # that did not deliver its fault is not a fault case, and saying so is the whole
@@ -1866,14 +2025,15 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                                  "`observe: charge_run` so the runner knows what to check")
             charges = [t for t in (final.get("tasks") or [])
                        if t.get("kind") == "return_to_charge"]
-            executed = [t for t in charges
-                        if t.get("state") in ("EXECUTING", "SUCCEEDED")]
+            executed = [t for t in charges if t.get("state") == "SUCCEEDED"]
             record["notes"].append(
                 f"charge runs: {[(t['task_id'], t['state']) for t in charges]}")
-            record["task_outcome"] = "SUCCEEDED" if executed else "NOT_STARTED"
+            record["task_outcome"] = ("SUCCEEDED" if executed and len(executed)==len(charges)
+                                       else next((t["state"] for t in charges
+                                                  if t["state"] != "SUCCEEDED"), "NOT_STARTED"))
         elif wanted == "NEEDS_ATTENTION":
             record["task_outcome"] = (
-                "SUCCEEDED" if "SUCCEEDED" in states
+                "SUCCEEDED" if states and all(t == "SUCCEEDED" for t in states)
                 else "NEEDS_ATTENTION" if "NEEDS_ATTENTION" in states
                 else "FAILED" if "FAILED" in states else
                 "EXECUTING" if "EXECUTING" in states else "NOT_STARTED")
@@ -1912,6 +2072,9 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             native = case_dir.path / "native-F10.jsonl"
             if native.is_file() and attr["ok"] and slot:
                 events = [{"gate": s["gate"]} for s in samples]
+                witness = case_dir.path / "runtime/gate-expiry.json"
+                if witness.is_file():
+                    events.insert(0, {"gate": {"r01": json.loads(witness.read_text())}})
                 with native.open() as stream:
                     for line in stream:
                         row = json.loads(line)
@@ -1949,6 +2112,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                       (case_dir.path / "native-I05.jsonl").read_text().splitlines()]
             jumps = [i for i in range(1, len(stamps)) if stamps[i] < stamps[i-1]]
             record["clock_resets"] = len(jumps)
+            record["reset_edges_ns"] = [[stamps[i-1], stamps[i]] for i in jumps]
             behaviour.append(bool(len(jumps) == 1 and stamps[-1] > stamps[jumps[0]]
                                   and states == ["NEEDS_ATTENTION"]
                                   and not any(p["state"] == "DELIVERED" for p in final["payloads"])))
@@ -1963,7 +2127,10 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             clearance = math.inf
             with (case_dir.path / "native-F02.jsonl").open() as stream:
                 for line in stream:
-                    x, y, yaw = json.loads(line)["poses"]["r01"]
+                    pose = json.loads(line)["poses"].get("r01")
+                    if not pose:
+                        continue
+                    x, y, yaw = pose
                     dx, dy = obstacle["x"] - x, obstacle["y"] - y
                     u = abs(dx*math.cos(yaw) + dy*math.sin(yaw))
                     v = abs(dy*math.cos(yaw) - dx*math.sin(yaw))
@@ -2013,6 +2180,38 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                                   and not any(p["payload_id"] == "i03-cargo" and
                                               p["state"] in ("HELD", "DELIVERED")
                                               for p in final["payloads"])))
+        elif case == "F05":
+            from math import dist
+            from fleet_core.loaded_battery_policy import legal_park_point
+            from fleet_core import validate_traffic_config
+            from fleet_evaluation.judge import containment_from_truth, _regions
+            regions = _regions(validate_traffic_config(yaml.safe_load(
+                (root / "config/resources.yaml").read_text())))
+            cfg = yaml.safe_load((root / "config/fleet.yaml").read_text())
+            frames = [json.loads(line) for line in
+                      (case_dir.path / "native-F05.jsonl").read_text().splitlines()]
+            robot = final["robots"]["r01"]
+            hold = robot.get("loaded_battery") or {}
+            pose = frames[-1]["poses"]["r01"]
+            spec = cfg["robots"]["r01"]
+            radius = dist((0,0), (spec["footprint_length_m"],spec["footprint_width_m"]))/2
+            legal = legal_park_point(tuple(pose), [tuple(pose[:2])], footprint_radius_m=radius)
+            clear = all(dist(pose[:2], [cfg["stations"][c][axis] for axis in "xy"]) > radius+.15
+                        for c in cfg["chargers"])
+            record["loaded_stop"] = dict(pose=pose, legal=legal, clear_of_charge=clear,
+                                          stopped=stationary_tail(frames, "r01"))
+            behaviour.append(bool(states == ["NEEDS_ATTENTION"] and not final["tick_errors"]
+                and observed[0]["reason"] == "PAYLOAD_HELD_NEEDS_ATTENTION"
+                and hold.get("action") == "park_and_attend" and hold.get("band") == "CRITICAL"
+                and robot["fresh"] and robot["parked"] and robot["stopped_confirmed"]
+                and record["loaded_stop"]["stopped"] and legal["ok"] and clear
+                and not containment_from_truth(pose, regions, conservative=False)
+                and not final["pending"] and not any(t["kind"] == "return_to_charge"
+                                                      for t in final["tasks"])
+                and custodian_at_fault.get("f05-cargo") == "r01"
+                and _payload_holders(final).get("f05-cargo") == "r01"))
+        elif case in ("F07","F08","F09","F11","F12","F13","F14","I04"):
+            behaviour.append(loss_response(case, case_dir.path, record, final, observed))
         elif declared_cargo:
             # "正确领取/交付，没有实体装卸声明": every cargo ends DELIVERED, none is left held.
             payloads = {p["payload_id"]: p for p in (final.get("payloads") or [])}
@@ -2094,7 +2293,9 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             # processes were stopped must not be named for a task afterwards. The pool has to
             # notice, and the snapshot is where that is visible.
             named = [t.get("task_id") for t in (final.get("tasks") or [])
-                     if str(t.get("robot_id")) == stopped]
+                     if str(t.get("robot_id")) == stopped
+                     and not (case in ("F08","F09") and t.get("state") == "NEEDS_ATTENTION"
+                              and t.get("request_id") in ("f08-run","f09-r01"))]
             behaviour.append(not named)
             record["notes"].append(f"tasks on the stopped robot {stopped} at the end: {named}")
 
@@ -2121,6 +2322,9 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             from fleet_core.stage2_capabilities import truth_absence_is_reported
             behaviour.append(truth_absence_is_reported(record).ok and
                              record["safety_outcome"] == "UNKNOWN")
+        if final.get("tick_errors", 0):
+            behaviour.append(False)
+            record["notes"].append("task service tick errors detected")
         record["expected_behavior_outcome"] = (
             "PASS" if behaviour and all(behaviour) else
             "NOT_RUN" if not behaviour else "FAIL")
@@ -2233,7 +2437,16 @@ def main(argv: "list[str] | None" = None) -> int:
                          "it. It changes nothing about what a seed means.")
     ap.add_argument("--dry-run", action="store_true",
                     help="resolve and print the plan; starts nothing")
+    ap.add_argument("--split-cpus", action="store_true",
+                    help="separate gz, observer and ROS worker CPUs on Linux (16+ logical CPUs)")
     args = ap.parse_args(argv)
+    global _CPU_GROUPS
+    try:
+        _CPU_GROUPS = cpu_groups(os.sched_getaffinity(0) if args.split_cpus else [], args.split_cpus)
+    except (ValueError, AttributeError) as exc:
+        ap.error(str(exc))
+    if _CPU_GROUPS:
+        _say(f"  CPU affinity: {_CPU_GROUPS}")
 
     root = Path(args.root).resolve()
     manifest_path = Path(args.manifest)
@@ -2303,6 +2516,7 @@ def main(argv: "list[str] | None" = None) -> int:
     base.mkdir(parents=True, exist_ok=False)
     (base / "manifest.json").write_text(json.dumps({
         "stamp": stamp,
+        "cpu_groups": _CPU_GROUPS,
         "manifest": str(manifest_path.relative_to(root)),
         "backend": manifest.get("backend", "gazebo_nav2"),
         "plan": plan,
@@ -2313,15 +2527,19 @@ def main(argv: "list[str] | None" = None) -> int:
     records = []
     for r in runs:
         _say(f"  --- {r['case']} seed {r['seed']} " + "-" * 40)
-        records.append(run_case(r["case"], r["body"], r["seed"], base, root, manifest_path))
+        try:
+            records.append(run_case(r["case"], r["body"], r["seed"], base, root, manifest_path))
+        except KeyboardInterrupt:
+            write_report(base, records, stamp, plan)
+            (base / "partial.json").write_text(json.dumps(records, indent=2))
+            return 130
 
     (base / "summary.json").write_text(json.dumps(records, indent=2, sort_keys=True),
                                        encoding="utf-8")
     write_report(base, records, stamp, plan)
 
     ran = [r for r in records if r["task_outcome"] != "NOT_RUN"]
-    failed = [r for r in ran if r["task_outcome"] not in (
-        ("CANCELED",) if r["case"] == "I03" else ("SUCCEEDED", "NEEDS_ATTENTION"))]
+    failed = [r for r in ran if r["task_outcome"] != r.get("expected_task","SUCCEEDED")]
     bad_behaviour = [r for r in ran if r["expected_behavior_outcome"] == "FAIL"]
     blocked = [r for r in records if r["task_outcome"] == "NOT_RUN"]
     # A declared safety expectation that did not hold is a case failure (section 9, exit 4).

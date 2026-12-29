@@ -25,6 +25,7 @@
   <depend>tf2_msgs</depend>
   <depend>std_srvs</depend>
   <depend>fleet_core</depend>
+  <depend>fleet_interfaces</depend>
 
   <export>
     <build_type>ament_cmake</build_type>

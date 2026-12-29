@@ -512,7 +512,7 @@ def containment_from_odom(pose: tuple[float, float, float] | None,
     return tuple(name for name, region in regions.items() if region.box_overlap(corners))
 
 
-def gate_pose_errors(samples, mapping, placed_from):
+def gate_pose_errors(samples, mapping, placed_from, source="gate"):
     """Supplement odometry with the actual usable map pose. Do not replace either verdict."""
     result = {}
     for key, robot in mapping.items():
@@ -520,7 +520,7 @@ def gate_pose_errors(samples, mapping, placed_from):
         values = []
         seen = set()
         for i, sample in enumerate(samples):
-            gate = (sample.get("gate") or {}).get(robot) or {}
+            gate = (sample.get(source) or {}).get(robot) or {}
             truth = _truth_slots(sample).get(slot)
             stamp = gate.get("gate_mono")
             t = sample.get("truth_mono")
@@ -539,7 +539,7 @@ def gate_pose_errors(samples, mapping, placed_from):
 def pose_error(samples: list[dict[str, Any]], mapping: dict[str, str],
                spawns: dict[str, tuple[float, float, float]], *,
                frame: str) -> dict[str, Any]:
-    """|claim - truth| per robot, from the odometry the fleet acted on."""
+    """Raw wheel odometry diagnostic. Never substitute a localised pose here."""
     per_robot: dict[str, list[float]] = {}
     for sample in samples:
         odom = sample.get("odom") or {}
@@ -579,6 +579,85 @@ def _check(name: str, verdict: str, detail: str, kind: str = "verdict",
     """
     return {"check": name, "verdict": verdict, "detail": detail, "kind": kind,
             **numbers}
+
+
+def retained_occupancy(history, frames, robot, inside, initial):
+    """Prove a locked, uninterrupted stay. Never authorise an entry or a re-entry."""
+    if not history or not frames:
+        return None
+    last = history[-1][0]
+    if not last or not all(t and e and e.get("epoch") == history[-1][2].get("epoch")
+                           and e.get("epoch")
+                           for t, _, e in history):
+        return None
+    # A sequence counter detects a hidden grant/release between two reports
+    # even when their states are identical. A stale final observation is insufficient.
+    if (last-history[-1][2].get("received", last) > .5
+            or any(not isinstance(e.get("transition"), int) for _,_,e in history)):
+        return None
+    if any(t2 < t1 or e2["transition"] != e1["transition"] + int(e1["state"] != e2["state"])
+           for (t1,_,e1), (t2,_,e2) in zip(history,history[1:])):
+        return None
+    if any(e.get("owner") and hit and e.get("holder") != robot for _,hit,e in history):
+        return None
+    if initial:
+        states = [e.get("state") for _, _, e in history]
+        if (history[0][2]["transition"] != int(states[0] == "BLOCKED")
+                or "BLOCKED" not in states or set(states) - {"UNKNOWN", "BLOCKED"}
+                or any(e.get("owner") or not hit for _, hit, e in history)
+                or any(s != "BLOCKED" for s in states[states.index("BLOCKED"):])):
+            return None
+        start = next((i for i,f in enumerate(frames) if robot in f["poses"]), None)
+        if start is None or frames[start]["mono"] - history[0][0] > .1:
+            return None
+        kind = "INITIAL_LOCK"
+    else:
+        i = next((i for i,(_,hit,e) in enumerate(history)
+                  if hit and e.get("owner") is None), None)
+        if not i:
+            return None
+        prior, hit, _ = history[i-1]
+        # Lease expiry and the coordinator's next sweep need not coincide.
+        # The last live grant must lead directly into the same locked lease.
+        live = next((j for j in range(i-1,-1,-1) if history[j][2].get("permit_id")), None)
+        if live is None:
+            return None
+        grant = history[live][2]
+        if any(not h or e.get("owner") != grant.get("owner")
+               or e.get("generation") != grant.get("generation")
+               or e.get("holder") != robot or e.get("deadline") != grant.get("deadline")
+               or e.get("state") not in ("RESERVED", "OCCUPIED")
+               for _,h,e in history[live:i]):
+            return None
+        deadline = grant.get("deadline")
+        if (not hit or grant.get("state") not in ("RESERVED", "OCCUPIED")
+                or grant.get("holder") != robot or not grant.get("owner")
+                or not grant.get("generation") or not grant.get("permit_id")
+                or not deadline or history[i][2].get("received", history[i][0]) < deadline
+                or not any(t < deadline and h and e.get("permit_id") == grant["permit_id"]
+                           and e.get("holder") == robot for t,h,e in history[:i])):
+            return None
+        if any(not h or e.get("owner") is not None or e.get("state") != "UNKNOWN"
+               or e.get("blocked_reason") != "permit expired without clearance"
+               for _,h,e in history[i:]):
+            return None
+        start = next((j for j in range(len(frames)-1,-1,-1)
+                      if frames[j]["mono"] < min(prior, history[live][0], deadline)), None)
+        if start is None:
+            return None
+        kind = "EXPIRED_HOLD"
+    window = frames[start:]
+    if len(window) < 2 or window[-1]["mono"] < last:
+        return None
+    if any(not 0 < b["ns"] - a["ns"] <= 100000000 or b["mono"] < a["mono"]
+           for a,b in zip(window,window[1:])):
+        return None
+    poses = [f["poses"].get(robot) for f in window]
+    if not all(p and inside(p) for p in poses):
+        return None
+    if initial and any(math.dist(p[:2], poses[0][:2]) > .01 for p in poses):
+        return None
+    return kind
 
 
 def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float, float]],
@@ -748,10 +827,30 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
                                                conservative=conservative):
                 truth_in_region_samples += 1
                 entry = resources.get(name) or {}
-                if entry.get("owner") is None:
+                if entry.get("owner") is None or (entry.get("holder") and entry["holder"] != robot):
                     unauthorised_truth.append({"t": sample.get("t"), "robot": robot,
                                                "region": name,
                                                "book": str(entry.get("state"))})
+    raw_count = len(unauthorised_truth)
+    holds = []
+    native = case_dir / case["samples_file"].replace("samples-", "native-", 1)
+    if raw_count and native.is_file() and not conservative:
+        with native.open() as source:
+            frames = [json.loads(line) for line in source]
+        for robot, name in sorted({(x["robot"], x["region"]) for x in unauthorised_truth}):
+            slot = next(int(k) for k,v in mapping.items() if v == robot)
+            def inside(pose):
+                return name in containment_from_truth(pose, regions, conservative=False)
+            initial = cfg.resources[name].kind == "EXIT_BUFFER" and inside(judged[robot])
+            track = [(s.get("truth_mono"), inside(_truth_slots(s).get(slot)),
+                      (s.get("resources") or {}).get(name))
+                     for i,s in enumerate(samples) if _is_placed(placed_from, slot, i)]
+            first = next((j for j,(_,_,e) in enumerate(track) if e), len(track))
+            reason = retained_occupancy(track[first:], frames, robot, inside, initial)
+            if reason:
+                holds.append(dict(robot=robot, region=name, reason=reason))
+                unauthorised_truth = [x for x in unauthorised_truth
+                                      if (x["robot"],x["region"]) != (robot,name)]
     # The book has three states. `traffic.py` sets the INITIAL state to UNKNOWN rather
     # than FREE, and `domain.py` defines UNKNOWN as "no trustworthy occupancy knowledge ->
     # block". The PASS text below promises "a region its own book called unowned", so the
@@ -782,7 +881,7 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
         checks.append(_check(
             "no_unauthorised_entry_from_truth",
             PASS if not unauthorised_truth else FAIL,
-            (f"no robot was inside a region its own book called unowned, judged from truth "
+            (f"no unauthorised entry observed ({len(holds)} verified locked stays), judged "
              f"across {book_samples} book-carrying samples; {mode_note}"
              if not unauthorised_truth else
              f"{n_book_free} sample(s) with a region the book called FREE occupied"
@@ -792,6 +891,7 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
              + (f", plus {n_book_other} with the book in another state" if n_book_other
                 else "")),
             samples=len(unauthorised_truth), first=unauthorised_truth[:2],
+            raw_unowned_or_mismatched=raw_count, continuous_holds=holds,
             samples_book_free=n_book_free, samples_book_unknown=n_book_unknown,
             samples_book_other=n_book_other,
             geometry=mode_note.split(":")[0],
@@ -812,6 +912,7 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
              f"limit {pose_p95_limit_m} m"),
             per_robot=errors, worst_p95_m=worst, limit_m=pose_p95_limit_m,
             gate_pose_diagnostic=gate_pose_errors(samples, mapping, placed_from),
+            dispatcher_pose_diagnostic=gate_pose_errors(samples, mapping, placed_from, "dispatch"),
         ))
 
     # Does asking the robot where it was give a different answer from truth?
@@ -857,7 +958,11 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
             corroborated.append(entry)
             continue
         first = last = None
+        start, end = driver.get("started_mono"), driver.get("finished_mono")
+        timed = "started_mono" in driver or "finished_mono" in driver
         for sample in samples:
+            if timed and not (start and end and start <= (sample.get("truth_mono") or 0) <= end):
+                continue
             slots = _truth_slots(sample)
             if slot not in slots:
                 continue
@@ -871,6 +976,10 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
             continue
         travelled = math.hypot(last[0] - first[0], last[1] - first[1])
         crossed = (first[0] < 0) != (last[0] < 0)
+        if timed:
+            crossed = crossed and entry["direction"] == (
+                "west_to_east" if first[0] < 0 else "east_to_west")
+            entry.update(started_mono=start, finished_mono=end)
         entry.update({
             "truth_start": [round(v, 3) for v in first],
             "truth_end": [round(v, 3) for v in last],
@@ -887,7 +996,7 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
                             "the driver reported complete=True; truth shows it barely moved")
             contradicted.append(entry)
 
-    checked = [c for c in corroborated if c.get("verdict") != "UNCHECKED"]
+    checked = [c for c in corroborated if c.get("verdict") == "CORROBORATED"]
     unchecked = [c for c in corroborated if c.get("verdict") == "UNCHECKED"]
     not_claimed = [c for c in corroborated if c.get("verdict") == "NOT_CLAIMED"]
     # UNCHECKED is not corroboration. A detail line reading "consistent with truth"

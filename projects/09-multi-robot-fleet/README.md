@@ -2,27 +2,26 @@
 
 **开发版 · 多车共享窄道与故障恢复**
 本目录位于公开 `dev` 分支，仅用于备份与追踪开发，不是 v1.0 或已完成验收的发布版，未合并 `main`。
-验收范围为 30 个场景与 8 次追加运行。完整状态见 [验证记录](docs/IMPLEMENTATION_STATUS.md)。
+2026-12-29 在 WSL 中执行了 30 个场景、38 次无头仿真。最新批次的任务结果有 28 次符合预期，行为检查 29 次通过。通道安全 14 次通过、2 次失败、22 次未知。三项同时满足的有 7 次。**三车场景存在未授权占用报警，不能用于无人值守。**
+
+查看 [逐实例回归表和复现步骤](docs/REGRESSION_20261229.md) 或 [当前状态与下一步](docs/IMPLEMENTATION_STATUS.md)。
 
 ### 双车无头演示
 
 按下方环境说明完成构建后，从工程根目录运行。N04 观察两台车相向申请同一条窄道，F03 观察出口已被占用时的拒绝授权，F10 观察许可续期中断后的制动。
 
 ```bash
-export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
-bash scripts/batch.sh --only N04 --seeds 1
-bash scripts/batch.sh --only F03,F10
+export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=4
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 ROS_DOMAIN_ID=98
+bash scripts/batch.sh --split-cpus --only F03,F10
+bash scripts/batch.sh --split-cpus --only N04 --seeds 1
 ```
 
 每次运行都会生成独立的 `reports/batch_*/report.md`。进入对应场景目录，先看 `summary.json` 中的任务、行为和安全结果，再看 `runtime/events.jsonl` 对照取货、授权和停车事件。任务进入 NEEDS_ATTENTION 表示等待人工处理。UNKNOWN 不能计为安全通过。F03 使用独立启动位置，未验证动态驶入。F10 的零速度命令与物理停止分别记录。
 
-先读 [`docs/DEV_CHECKPOINT.md`](docs/DEV_CHECKPOINT.md)：上传范围、验证边界、已知文档问题与接手事项。
-本工程已有多机器人 ROS/Gazebo 源码、调度与故障处理实现，但完整物理回归仍不能由本次备份宣布完成。
+可用逻辑 CPU 少于 16 个时去掉 `--split-cpus`。该参数只在 Linux 上为本次运行的子进程划分 CPU。N04 单独运行成功过，长批次中出现过驶离超时。请保留每一次结果。F10 看 `summary.json` 的 `f10.stop` 和 `f10.occupancy`。F03 看 `f03.occupied`、`requests` 和 `pad`。
 
-下方保留原开发说明；其中“本机跑过”等表述属于历史记录，不是对本快照重新验证的结论。
-[`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md) 含不同日期的追加记录且顶部阶段已过时，
-请结合 [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) 和决策记录阅读，不引用单个旧 PASS 作为当前版本保证。
-完整验收需同时覆盖 TEST_AND_ACCEPTANCE 的 §5 物理矩阵与 §10 复现门，而非只通过发布门脚本。
+[早期备份说明](docs/DEV_CHECKPOINT.md) 和 [历史限制](docs/LIMITATIONS.md) 保留供追溯。完整验收还需要同时满足测试方案的 §5 物理矩阵和 §10 复现检查。GUI 本轮未测。
 
 ## 这是什么
 
@@ -61,26 +60,25 @@ v1 的"取货/交付"是**站点停车 + 停留时间 + 逻辑货物账本变更
 | ROS 2 | Lyrical，`/opt/ros/lyrical`（本机无 Jazzy/Humble） |
 | Python | 3.14.4（与 rclpy 一致） |
 | Gazebo | gz-sim **10.4.0**（Rotary 世代 nightly） |
-| Nav2 | 源码构建 overlay `/opt/nav2`（可用性待 P2 验证） |
-| CPU / 磁盘 | 32 核 / 863 GiB 可用 |
+| Nav2 | 源码构建 overlay `/opt/nav2`，本轮实际使用 |
+| CPU | 本机 32 个可用逻辑 CPU |
 | GPU | RTX 4080 Laptop，驱动 616.92；**无 NVIDIA Vulkan ICD** ⇒ **默认走 `--headless`** |
 
 ## 命令
 
-> 下列命令**已实现，并在本机跑过**。仍然 NOT_RUN 的能力清单见
-> `docs/IMPLEMENTATION_STATUS.md` 与 §10 发布门报告——那不是这些命令本身不可用。
+下列命令从工程目录执行。首次构建先按环境文档准备依赖。本轮执行过的命令与退出码见验证记录。
 
 ```bash
-cd ~/projects/009_multi_robot_fleet
+# GitHub 副本可从仓库根目录执行 cd projects/09-multi-robot-fleet
+# WSL 独立目录为 ~/projects/009_multi_robot_fleet
 
 bash scripts/doctor.sh            # 只读依赖检查，0=齐 3=缺依赖
 bash scripts/test_core.sh         # 核心测试需在尚未 source ROS 的独立终端运行
 bash scripts/build.sh             # 构建 ROS 包并渲染每车模型
-bash scripts/run_p7_matrix.sh     # §10 发布门逐项结论，含搬迁到新路径后重跑
 
 # 真实车队。本机无 NVIDIA Vulkan ICD，GUI 路径未验证，一律无头。
 # 车队由这些脚本启动（每条自带 bring-up 与 teardown）：
-bash scripts/run_p7_matrix.sh                    # §10 发布门 + 搬迁 + 从副本起真舰队
+bash scripts/run_p7_matrix.sh                    # §10 发布检查，需要对应的本地输入清单
 bash scripts/run_scenarios3456.sh capability     # 一条定向场景
 bash scripts/batch.sh --dry-run            # 核对 38 个运行实例
 bash scripts/batch.sh                      # 串行执行全部实例
@@ -97,7 +95,7 @@ Fleet Core：任务账本、能力匹配、分配、资源预约、事件
        |
 每机器人 Adapter：命令代次、Nav2 action、状态、取消确认
        |
-独立 Nav2 -> 速度链末端 -> Local Safety Gate -> Gazebo 驱动
+独立 Nav2 -> 速度链末端 -> Local Safety Gate -> 独立接收器 -> Gazebo 驱动
        ^                         ^
  AMCL / odom / scan        许可、状态新鲜度、停止距离、急停
 

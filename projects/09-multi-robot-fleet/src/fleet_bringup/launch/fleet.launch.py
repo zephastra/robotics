@@ -228,6 +228,8 @@ def _launch_setup(context, *args, **kwargs):
                 "traffic_config": traffic_config,
                 "permit_topic": _arg(context, "permit_topic"),
                 "gate_requires_permit": "true",
+                "drive_interlock": "true" if all(_arg(context,k).lower() in ("1","true","yes")
+                    for k in ("start_adapters", "start_task_service")) else "false",
                 "start_nav2": "true",
                 "use_sim_time": _arg(context, "use_sim_time"),
                 "spawn_delay_s": _arg(context, "spawn_delay_s"),

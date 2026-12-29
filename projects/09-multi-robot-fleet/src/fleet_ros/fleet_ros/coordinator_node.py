@@ -879,6 +879,7 @@ class FleetCoordinator(Node):
                     "direction": link.direction,
                     "permit_id": link.permit_id,
                     "live_id": link.permit_id if self._live_permit(r) else "",
+                    "generation": link.generation,
                     "renewals": link.renewals,
                     "blocked_at": link.blocked_at,
                     "deadline": link.deadline,

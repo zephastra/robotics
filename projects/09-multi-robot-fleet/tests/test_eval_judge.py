@@ -329,6 +329,20 @@ def test_a_driver_claiming_success_without_crossing_is_contradicted(tmp_path, cf
     assert claims["corroborated"][0]["verdict"] == "NOT_CLAIMED"
 
 
+def test_round_trip_claims_have_separate_windows(tmp_path, cfg, spawns):
+    samples = [at_rest(0.0, _resources(owner=None))]
+    for t,x in [(1,-5), (2,4), (3,4), (4,-5)]:
+        s = sample(t, {"r01":r01_claiming(x, -1.4), "r02":[0.,0.,0.]},
+                   {0:(x,-1.4,0),1:(6.,-2.,0)}, _resources(owner="r01"))
+        s["truth_mono"] = t
+        samples.append(s)
+    case = make_case(tmp_path, samples, drivers=[
+        dict(robot="r01", direction="west_to_east", complete=True, started_mono=1, finished_mono=2),
+        dict(robot="r01", direction="east_to_west", complete=True, started_mono=3, finished_mono=4)])
+    result = check_of(judge_case(case,cfg,spawns), "driver_claims_corroborated_by_truth")
+    assert result["verdict"] == "PASS" and len(result["corroborated"]) == 2
+
+
 def test_a_driver_that_really_crossed_is_corroborated(tmp_path, cfg, spawns):
     samples = [
         at_rest(0.0, _resources(owner=None)),

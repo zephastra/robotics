@@ -885,6 +885,8 @@ class StagedCrossing(Node):
             "run_deadline_s": (round(self.run_deadline - self.started_at, 3)
                                if self.started_at else 0.0),
             "complete": bool(self.stages) and all(s.ok for s in self.stages),
+            "started_mono": self.started_at,
+            "finished_mono": time.monotonic(),
             "stages": [asdict(s) for s in self.stages],
         }
 
@@ -904,6 +906,7 @@ def main(argv: list[str] | None = None) -> int:
                              "takes; a driver with less budget left than this "
                              "refuses to enter. 0.0 disables the check.")
     parser.add_argument("--request-delay-s", type=float, default=0.0)
+    parser.add_argument("--driver-id", default="")
     parser.add_argument("--queue-allowance-s", type=float, default=0.0,
                         help="how much permit queueing is excused from the movement "
                              "budget; the scenario declares it")
@@ -933,6 +936,8 @@ def main(argv: list[str] | None = None) -> int:
             queue_allowance_s=args.queue_allowance_s,
             expected_passage_s=args.expected_passage_s,
         )
+        if args.driver_id:
+            node.boot_id = args.driver_id
         report = node.run()
     except Exception as exc:
         # A crash is still a run, and it still owes a report: "the driver died" and

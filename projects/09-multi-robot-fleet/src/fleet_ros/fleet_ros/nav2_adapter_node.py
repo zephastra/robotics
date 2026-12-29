@@ -46,9 +46,11 @@ from pathlib import Path
 import rclpy
 import yaml
 from fleet_adapter import Nav2Readiness, should_wait_for_recovery
-from fleet_core import BatteryModel, ReasonCode, compose_2d, validate_fleet_config
+from fleet_core import BatteryModel, ReasonCode, validate_fleet_config
+from fleet_core.pose_source import LocaliserPolicy, PoseSource
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
-from rclpy.action import ActionClient, ActionServer
+from rclpy.action import ActionClient, ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -207,6 +209,8 @@ class Nav2Adapter(Node):
         self._ang = 0.0
         self._odom_stamp = None
         self._odom_seen = 0
+        self._map_source = PoseSource(source="localiser", spawn=self._spawn,
+                                      policy=LocaliserPolicy(), odom_timeout_s=ODOM_MAX_AGE_S)
         self._sequence = 0
         self._boot_id = f"{self.robot}-adapter-{int(time.time())}"
         self._battery_wh = self.spec.battery_capacity_wh * float(
@@ -240,6 +244,7 @@ class Nav2Adapter(Node):
 
         group = ReentrantCallbackGroup()
         self.create_subscription(Odometry, "odom", self._on_odom, 20, callback_group=group)
+        self.create_subscription(PoseWithCovarianceStamped, "amcl_pose", self._on_map_pose, 10)
         self.create_subscription(
             String,
             str(self.get_parameter("gate_state_topic").value),
@@ -254,6 +259,7 @@ class Nav2Adapter(Node):
             ExecuteLeg,
             "fleet/execute_leg",
             execute_callback=self._execute,
+            cancel_callback=self._on_cancel,
             callback_group=group,
         )
         self.nav_client = None
@@ -302,10 +308,21 @@ class Nav2Adapter(Node):
         self._x = pose.position.x
         self._y = pose.position.y
         self._yaw = _yaw_of(pose.orientation)
-        self._speed = abs(msg.twist.twist.linear.x)
+        self._speed = math.hypot(msg.twist.twist.linear.x, msg.twist.twist.linear.y)
         self._ang = abs(msg.twist.twist.angular.z)
+        if (self._odom_stamp is None or time.monotonic()-self._odom_stamp > ODOM_MAX_AGE_S
+                or not (self._speed <= AT_REST_MPS and self._ang <= .05)):
+            self._at_rest_since = None
         self._odom_stamp = time.monotonic()
         self._odom_seen += 1
+        self._map_source.note_odom(raw=(self._x,self._y,self._yaw), wall=self._odom_stamp)
+
+    def _on_map_pose(self, msg):
+        if msg.header.frame_id.lstrip("/") != "map":
+            return
+        pose = msg.pose.pose
+        self._map_source.note_localiser(pose=(pose.position.x, pose.position.y,
+                                               _yaw_of(pose.orientation)), wall=time.monotonic())
 
     def _on_gate_state(self, msg: String) -> None:
         """Best-effort diagnostic only.
@@ -363,13 +380,15 @@ class Nav2Adapter(Node):
             self._last_xy = (self._x, self._y)
             self._integrate_energy(dt, travelled)
 
-        if self._speed <= AT_REST_MPS and self._localization_valid()[0]:
+        self._update_rest(now, self._localization_valid()[0])
+        self.pub_state.publish(self._build_state())
+
+    def _update_rest(self, now, fresh):
+        if fresh and self._speed <= AT_REST_MPS and self._ang <= .05:
             if self._at_rest_since is None:
                 self._at_rest_since = now
         else:
             self._at_rest_since = None
-
-        self.pub_state.publish(self._build_state())
 
     def _integrate_energy(self, dt: float, travelled: float) -> None:
         if self._charging_charger:
@@ -406,7 +425,9 @@ class Nav2Adapter(Node):
         msg.stamp_sim.nanosec = nanosec
         loc_ok, age = self._localization_valid()
         # Publish in the MAP frame, which is what every consumer compares against.
-        map_x, map_y, map_yaw = compose_2d(self._spawn, (self._x, self._y, self._yaw))
+        trusted = self._map_source.trusted(now=time.monotonic())
+        loc_ok = loc_ok and trusted.usable
+        map_x, map_y, map_yaw = trusted.pose or self._map_source.localiser or self._spawn
         msg.x = float(map_x)
         msg.y = float(map_y)
         msg.yaw = float(map_yaw)
@@ -602,6 +623,11 @@ class Nav2Adapter(Node):
         handle.abort()
         return result
 
+    def _on_cancel(self, handle):
+        if handle.is_active and self._live_command and handle.request.command_id == self._live_command:
+            return CancelResponse.ACCEPT
+        return CancelResponse.REJECT
+
     def _execute(self, handle) -> ExecuteLeg.Result:
         goal = handle.request
 
@@ -699,6 +725,8 @@ class Nav2Adapter(Node):
             else:
                 reason = ReasonCode.NAV_FAILED
             stopped = self._wait_for_rest()
+            if nav_state == "CANCEL_UNCONFIRMED":
+                stopped = False
         except Exception as exc:  # a failure must land inside the result
             reason = ReasonCode.NAV_FAILED
             nav_state = "EXCEPTION"
@@ -730,13 +758,15 @@ class Nav2Adapter(Node):
         # on every completed leg. The symptom was an empty NAV_FAILED about a second
         # after the goal was sent -- which reads as a dead executor, not as a mistake in
         # this one line, and cost two runs to find.
-        map_x, map_y, map_yaw = compose_2d(self._spawn, (self._x, self._y, self._yaw))
+        trusted = self._map_source.trusted(now=time.monotonic())
+        map_x, map_y, map_yaw = trusted.pose or self._map_source.localiser or self._spawn
         result.final_state_json = json.dumps(
             {
                 # Report the map-frame pose and SAY so. The raw odometry is measured
                 # from the spawn pose, so a bare "x" here would be a number that looks
                 # like a map coordinate and is not one.
                 "frame_id": "map",
+                "localization_valid": trusted.usable and self._localization_valid()[0],
                 "x": round(map_x, 4),
                 "y": round(map_y, 4),
                 "yaw": round(map_yaw, 4),
@@ -755,7 +785,12 @@ class Nav2Adapter(Node):
         result.elapsed_s = float(time.monotonic() - t0)
         result.nav_state = nav_state
         result.stopped_confirmed = bool(stopped)
-        if result.ok:
+        if handle.is_cancel_requested:
+            result.ok = False
+            result.terminal_state = "CANCELED"
+            result.nav_state = "CANCELED" if stopped else "CANCEL_UNCONFIRMED"
+            handle.canceled()
+        elif result.ok:
             handle.succeed()
         else:
             handle.abort()
@@ -797,6 +832,8 @@ class Nav2Adapter(Node):
             )
         attempt = 0
         while attempt < self.max_retries:
+            if handle.is_cancel_requested:
+                return False, "CANCELED", "canceled before dispatch to Nav2"
             attempt += 1
             nav_goal = self.nav_type.Goal()
             nav_goal.pose.header.frame_id = "map"
@@ -839,20 +876,13 @@ class Nav2Adapter(Node):
             while not result_future.done():
                 if handle.is_cancel_requested:
                     nav_handle.cancel_goal_async()
-                    settled = self._wait_for_rest(CANCEL_SETTLE_S)
-                    if not settled:
+                    # The action may keep driving until Nav2 reaches a terminal
+                    # status. A cancel request alone is not a stop witness.
+                    ended = self._await(result_future, CANCEL_SETTLE_S)
+                    if getattr(ended, "status", None) not in (STATUS_CANCELED, STATUS_SUCCEEDED, 6):
                         self.cancel_unconfirmed += 1
-                        self.get_logger().error(
-                            "CANCEL_UNCONFIRMED: cancel requested but measured speed "
-                            "never settled; the payload and any held resource stay with "
-                            "this task (CONTRACTS section 4 item 6)"
-                        )
-                    handle.canceled()
-                    return (
-                        False,
-                        "CANCELED",
-                        "cancel requested; see stopped_confirmed in the result",
-                    )
+                        return False, "CANCEL_UNCONFIRMED", "no terminal Nav2 result"
+                    return False, "CANCELED", "Nav2 ended, measured rest required"
                 if time.monotonic() > deadline:
                     nav_handle.cancel_goal_async()
                     return (False, "TIMEOUT", f"leg exceeded {timeout:.0f}s")
@@ -860,7 +890,9 @@ class Nav2Adapter(Node):
 
             wrapped = result_future.result()
             status = getattr(wrapped, "status", None)
-            if status not in (STATUS_SUCCEEDED, STATUS_CANCELED):
+            if status == STATUS_CANCELED or handle.is_cancel_requested:
+                return False, "CANCELED", "Nav2 goal canceled"
+            if status != STATUS_SUCCEEDED:
                 if attempt < self.max_retries:
                     self.get_logger().warning(
                         f"nav2 status={status} on attempt {attempt}; retrying"
@@ -899,7 +931,7 @@ class Nav2Adapter(Node):
 def main(argv=None) -> None:
     rclpy.init(args=argv)
     node = Nav2Adapter()
-    executor = MultiThreadedExecutor()
+    executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     try:
         executor.spin()
