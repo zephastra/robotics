@@ -33,6 +33,15 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_truth_liveness as ctl  # noqa: E402
 
 
+def test_named_trace_uses_one_slot_per_model(tmp_path):
+    p = _recording(tmp_path, 'named', slots=2, move=True, robots=['a','b'])
+    audit = p / 'recorder-named.json'
+    audit.write_text(json.dumps({**json.loads(audit.read_text()),'truth_source':'named_pose_v'}))
+    verdict, ev = ctl.liveness(p / 'samples-named.jsonl')
+    assert ev['models_in_world'] == 2
+    assert verdict == 'partial' and ev['dead_models'] == [1]
+
+
 def _recording(tmp_path: pathlib.Path, name: str, *, slots: int, move: bool,
                robots: list[str], n: int = 60, qos: bool = True,
                move_all: bool = False) -> pathlib.Path:

@@ -46,6 +46,7 @@ never activates or that localises itself six metres from where it is.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -185,6 +186,9 @@ def _render_nav2_params(share: Path, robot: str, map_yaml: str, runtime: Path,
 
     text = src.read_text(encoding="utf-8")
     text = text.replace("__NS__", robot).replace("__MAP__", map_yaml)
+    if "FLEET009_SEED" in os.environ:
+        seed = int(os.environ["FLEET009_SEED"])
+        text = text.replace("random_seed: -1", f"random_seed: {seed}")
     # AMCL's initial pose must be the SPAWN pose. Leaving it at 0 0 0 starts the belief
     # at the map origin, six metres from where the robot actually is, and the result
     # looks like a broken localiser rather than a missing parameter.
@@ -458,6 +462,15 @@ def _launch_setup(context, *args, **kwargs):
         parameters=[{"use_sim_time": use_sim_time}],
     ))
 
+    from fleet_core.geometry import NAV_OFFSET
+    actions.append(Node(
+        package="tf2_ros", executable="static_transform_publisher",
+        name="nav_pivot_frame", namespace=robot, output="screen",
+        arguments=["--x", str(NAV_OFFSET), "--frame-id", f"{robot}/base_footprint",
+                   "--child-frame-id", f"{robot}/nav_pivot"],
+        remappings=TF_REMAPS, parameters=[{"use_sim_time": use_sim_time}],
+    ))
+
     # 3. bridge. Everything stays inside the robot's namespace now: the gz tf topic is
     #    no longer bridged at all (see _bridge_arguments), so there is no /tf remap here
     #    either. Leaving a remap for a topic that is not in the argument list would be a
@@ -501,6 +514,9 @@ def _launch_setup(context, *args, **kwargs):
         parameters=[{
             "odom_topic": f"/{robot}/odom",
             "tf_topic": "/tf",
+            "warehouse_scan_fusion": start_nav2 and not arg("map"),
+            "spawn_x": float(spawn_x), "spawn_y": float(spawn_y),
+            "spawn_yaw": float(spawn_yaw),
             "use_sim_time": use_sim_time,
         }],
     ))
@@ -514,6 +530,7 @@ def _launch_setup(context, *args, **kwargs):
         output="screen",
         parameters=[{
             "robot_id": robot,
+            "fleet_ids": arg("fleet_ids"),
             "use_sim_time": use_sim_time,
             "publish_rate_hz": 20.0,
             "cmd_vel_in_topic": "cmd_vel_pre_gate",
@@ -692,6 +709,7 @@ DEFAULTS = {
         "Require a corridor permit before any motion. false is correct ONLY for a "
         "single-robot smoke test and invalidates any corridor claim."),
     "spawn_delay_s": ("3.0", "Seconds to wait for the gz create service to appear."),
+    "fleet_ids": ("", "Comma-separated robots whose scan positions must be current."),
     "nav2_service_timeout": (
         "20.0",
         "Seconds the Nav2 lifecycle manager waits for a lifecycle service reply "

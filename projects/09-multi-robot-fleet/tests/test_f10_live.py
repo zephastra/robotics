@@ -6,6 +6,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import batch
 
 
+def test_settled_tasks_cannot_shorten_f09_lock_observation():
+    assert batch.observing_loss("F09", False, {"fault_mono":2.}, 13.4)
+    assert not batch.observing_loss("F09", False, {"fault_mono":2.}, 28.)
+    assert not batch.observing_loss("F09", True, {}, 20.)
+    assert not batch.observing_loss("F06", False, {"fault_mono":2.}, 13.4)
+
+
 @pytest.mark.parametrize("times,ok", [([], False), ([0, 100000000], True),
                                       ([0, 100000001], False), ([0, 1, 0], False)])
 def test_simulation_gaps(tmp_path, times, ok):

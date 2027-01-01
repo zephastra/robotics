@@ -39,6 +39,34 @@ from typing import Protocol
 from .adapter_base import AdapterStatus
 
 
+def peer_guard(names, fixes, sim, wall, idle=None):
+    """Additional veto for vehicles invisible below the lidar plane.
+
+    Every gate checks its own centre against the other named fixes.
+    The 1.30 m threshold reserves 0.75 m for both footprint disks and
+    0.55 m for observation lag, localization error and braking. It is a
+    simulation guard, not a proof of worst-case stopping distance.
+    """
+    if len(names) < 2:
+        return ""
+    for name in names:
+        fix = fixes.get(name)
+        if not fix or not all(map(math.isfinite, fix)):
+            return f"no current scan position for {name}"
+        if not (0 <= wall-fix[3] <= .6 and -.08 <= sim-fix[2] <= .30):
+            witness = (idle or {}).get(name)
+            if (name == names[0] or not witness or len(witness) != 3
+                    or not all(map(math.isfinite,witness))
+                    or not 0 <= wall-witness[1] <= .25
+                    or not -.08 <= sim-witness[0] <= .15
+                    or not witness[2] <= fix[2] <= witness[0]
+                    or wall < fix[3]):
+                return f"no current scan position for {name}"
+        if name != names[0] and math.dist(fixes[names[0]][:2],fix[:2]) <= 1.30:
+            return f"insufficient separation from {name}"
+    return ""
+
+
 class GateMode(str, Enum):
     NORMAL = "NORMAL"
     CLAMPED = "CLAMPED"      # allowed to move, but slower than requested
@@ -48,6 +76,7 @@ class GateMode(str, Enum):
 
 class GateReason(str, Enum):
     OK = "OK"
+    PEER_HOLD = "PEER_HOLD"
     NO_PERMIT = "NO_PERMIT"
     PERMIT_EXPIRED = "PERMIT_EXPIRED"
     PERMIT_STALE = "PERMIT_STALE"
@@ -214,10 +243,14 @@ class SafetyGate:
         state_epoch: int | None = None,
         wants_protected_zone: bool = False,
         dt_s: float = 0.05,
+        peer_veto: str = "",
     ) -> GateDecision:
         r, a = float(requested_linear), float(requested_angular)
 
         decision = self._veto(wall_now, epoch, permit, state_epoch, wants_protected_zone)
+        if decision is None and peer_veto:
+            self._prev_linear = self._prev_angular = 0.
+            decision = GateDecision(0., 0., GateMode.STOP, GateReason.PEER_HOLD, peer_veto)
         if decision is not None:
             self._record(decision, wall_now)
             return decision

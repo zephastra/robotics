@@ -46,6 +46,63 @@ def ready_gate(**kw) -> SafetyGate:
     return g
 
 
+def test_peer_veto_is_an_immediate_stop_independent_of_permits():
+    g = ready_gate(requires_permit=False)
+    for i in range(6):
+        assert not g.evaluate(.3, .3, wall_now=100+i*.05, epoch=0).is_zero
+    d = g.evaluate(.3, .3, wall_now=100.3, epoch=0, peer_veto="r02 close")
+    assert d.is_zero and d.reason is GateReason.PEER_HOLD
+    assert g.evaluate(.3, .3, wall_now=100.35, epoch=0).allowed_linear_mps <= .026
+
+
+def test_peer_observations_must_be_current_and_identified():
+    from fleet_adapter.safety_gate import peer_guard
+    pose = (0., 0., 10., 20.)
+    def hold(local, peer, names=("a","b")):
+        return peer_guard(names, {"a":local, "b":peer}, 10.1, 20.1)
+    assert not hold(pose, (2., 0., 10., 20.))
+    assert not hold(None, None, ("a",))
+    for v in (None, (.95, 0., 10., 20.), (2.,0.,8.,20.),
+              (2.,0.,10.,18.), (2.,0.,11.,20.), (float("nan"),0.,10.,20.)):
+        assert hold(pose, v)
+        assert hold(v, pose)
+    assert hold(pose, (3.,0.,10.,20.), ("a","b","c"))
+
+
+def test_offline_peer_needs_continuous_immobility_from_spawn_and_live_cutout():
+    from fleet_adapter.safety_gate import peer_guard
+    from fleet_core.drive_guard import IdleWitness
+    w = IdleWitness()
+    names = ["a","b"]
+    poses = {"a":(-6.,-2.,11.,21.), "b":(6.,-2.,10.,20.)}
+    def stop():
+        return peer_guard(names, poses, 11.,21.,{"b":w.evidence(21.)})
+    assert stop()
+    for i in range(41):
+        w.observe(9.+i*.05,19.+i*.05,0.,0.,0.,0.)
+    assert not stop()
+    assert w.evidence(22.) is None
+    assert peer_guard(names, poses, 11.,21.,{"b":(10.,21.,9.)})
+    assert peer_guard(names, poses, 11.,21.,{"b":(11.,21.,10.5)})
+    poses["a"] = (5.,-2.,11.,21.)
+    assert stop()
+    poses["a"] = (-6.,-2.,11.,21.)
+    w.command(.01,0.)
+    assert stop()
+    w.observe(11.05,21.05,0.,0.,0.,0.)
+    assert w.evidence(21.06) is None
+
+
+def test_wheel_motion_gap_and_rewind_revoke_idle_evidence():
+    from fleet_core.drive_guard import IdleWitness
+    for step in ((2.1,.05,0.,0.,0.,0.), (.5,.05,0.,0.,0.,0.),
+                 (1.05,.05,.011,0.,0.,0.), (1.05,.05,0.,0.,0.,.1)):
+        w = IdleWitness()
+        w.observe(1.,0.,0.,0.,0.,0.)
+        w.observe(*step)
+        assert w.evidence(.06) is None
+
+
 def refresh(g: SafetyGate, wall_now: float, *, speed: float = 0.0) -> None:
     """Keep the health inputs live at `wall_now`.
 

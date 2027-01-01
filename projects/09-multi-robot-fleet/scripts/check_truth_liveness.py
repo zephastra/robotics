@@ -101,6 +101,10 @@ LINKS_PER_MODEL = 8
 def liveness(path: pathlib.Path) -> tuple[str, dict]:
     """Return (verdict, evidence) for one samples file."""
     n = truth_bearing = moved = 0
+    stride = LINKS_PER_MODEL
+    audit = path.with_name(path.name.replace("samples-", "recorder-", 1)).with_suffix(".json")
+    if audit.exists() and json.loads(audit.read_text()).get("truth_source") == "named_pose_v":
+        stride = 1
     root_distinct = 0
     prev_root: tuple[float, float] | None = None
     first_seen: dict[int, tuple[float, float]] = {}
@@ -153,8 +157,8 @@ def liveness(path: pathlib.Path) -> tuple[str, dict]:
             # Per-model roots. Model m's body is slot m * LINKS_PER_MODEL, so a
             # three-robot world tracks slots 0, 8 and 16 independently. Without
             # this, one frozen model hides behind its neighbours' rotating wheels.
-            for model in range(len(cur) // LINKS_PER_MODEL):
-                rpos = cur.get(model * LINKS_PER_MODEL)
+            for model in range(len(cur) // stride):
+                rpos = cur.get(model * stride)
                 if rpos is None:
                     continue
                 if rpos != prev_root_by_model.get(model):
@@ -170,8 +174,8 @@ def liveness(path: pathlib.Path) -> tuple[str, dict]:
         "samples_with_movement": moved,
         "max_jump_m": round(max_jump, 4),
         "slots": len(last_seen),
-        "models_in_world": len(last_seen) // LINKS_PER_MODEL,
-        "slots_left_over": len(last_seen) % LINKS_PER_MODEL,
+        "models_in_world": len(last_seen) // stride,
+        "slots_left_over": len(last_seen) % stride,
         "root_slot_distinct": root_distinct,
     }
     # Per MODEL, from each model's root slot. `LINKS_PER_MODEL` is the stride, so

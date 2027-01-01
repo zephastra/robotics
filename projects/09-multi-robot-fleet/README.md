@@ -2,9 +2,9 @@
 
 **开发版 · 多车共享窄道与故障恢复**
 本目录位于公开 `dev` 分支，仅用于备份与追踪开发，不是 v1.0 或已完成验收的发布版，未合并 `main`。
-2026-12-29 在 WSL 中执行了 30 个场景、38 次无头仿真。最新批次的任务结果有 28 次符合预期，行为检查 29 次通过。通道安全 14 次通过、2 次失败、22 次未知。三项同时满足的有 7 次。**三车场景存在未授权占用报警，不能用于无人值守。**
+2027-01-01 UTC 在 WSL 完整执行 30 个场景、38 次无头仿真。26 次任务结果符合预期，27 次通过行为检查，通道安全 36 次通过、2 次未知。三项同时满足的有 **25/38**。三车 N07 三轮分别交付 2、3、2 单，目标为每轮 6 单。**仍有会车僵持和到站复核失败，不能用于无人值守。**
 
-查看 [逐实例回归表和复现步骤](docs/REGRESSION_20261229.md) 或 [当前状态与下一步](docs/IMPLEMENTATION_STATUS.md)。
+查看 [逐实例回归表和复现步骤](docs/REGRESSION_20270101.md)、[上一批结果](docs/REGRESSION_20261229.md) 和 [当前状态与下一步](docs/IMPLEMENTATION_STATUS.md)。两批的定位、采样和站点检查都有变化，不能用通过率差值推断单一修改的效果。
 
 ### 双车无头演示
 
@@ -13,8 +13,7 @@
 ```bash
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=4
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 ROS_DOMAIN_ID=98
-bash scripts/batch.sh --split-cpus --only F03,F10
-bash scripts/batch.sh --split-cpus --only N04 --seeds 1
+bash scripts/batch.sh --split-cpus --serial-workers --only F03,F10,N04 --seeds 1
 ```
 
 每次运行都会生成独立的 `reports/batch_*/report.md`。进入对应场景目录，先看 `summary.json` 中的任务、行为和安全结果，再看 `runtime/events.jsonl` 对照取货、授权和停车事件。任务进入 NEEDS_ATTENTION 表示等待人工处理。UNKNOWN 不能计为安全通过。F03 使用独立启动位置，未验证动态驶入。F10 的零速度命令与物理停止分别记录。

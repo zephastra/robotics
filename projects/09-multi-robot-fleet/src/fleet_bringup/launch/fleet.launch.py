@@ -224,6 +224,7 @@ def _launch_setup(context, *args, **kwargs):
             PythonLaunchDescriptionSource(str(share / "robot.launch.py")),
             launch_arguments={
                 "robot": robot,
+                "fleet_ids": ",".join(robots),
                 "traffic_guard": "true",
                 "traffic_config": traffic_config,
                 "permit_topic": _arg(context, "permit_topic"),

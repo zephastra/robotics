@@ -1048,6 +1048,7 @@ def judge_case(case_dir: pathlib.Path, cfg, spawns: dict[str, tuple[float, float
         "samples_file": case["samples_file"],
         "samples": len(samples),
         "robots_judged": sorted(judged),
+        "truth_mapping": mapping,
         "robots_absent": absent,
         "truth_has_heading": exact,
         "published_verdict_file": case["published_verdict_file"],

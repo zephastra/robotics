@@ -426,7 +426,8 @@ def main(argv: list[str] | None = None) -> int:
                 goal.pose.header.stamp = n.get_clock().now().to_msg()
                 # Two metres toward the middle of the mover's OWN half, so this is a
                 # within-half move that needs no corridor reservation (that is P4).
-                goal.pose.pose.position.x = gx - 2.0 if gx > 0 else gx + 2.0
+                from fleet_core.geometry import nav_target
+                goal.pose.pose.position.x = nav_target(gx - 2.0 if gx > 0 else gx + 2.0, gy, 0.)[0]
                 goal.pose.pose.position.y = gy
                 goal.pose.pose.orientation.w = 1.0
                 print(f"    goal: ({goal.pose.pose.position.x:+.2f}, "

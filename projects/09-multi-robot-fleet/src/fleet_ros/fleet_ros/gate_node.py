@@ -57,7 +57,8 @@ from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReli
 from std_msgs.msg import Empty, String
 from std_srvs.srv import Empty as EmptySrv
 from std_srvs.srv import SetBool, Trigger
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from fleet_adapter.safety_gate import peer_guard
 
 from pathlib import Path
 
@@ -124,6 +125,7 @@ class GateNode(Node):
 
         # ---- parameters ---------------------------------------------------- #
         self.declare_parameter("robot_id", "")
+        self.declare_parameter("fleet_ids", "")
         self.declare_parameter("publish_rate_hz", 20.0)
         self.declare_parameter("cmd_vel_in_topic", "cmd_vel_pre_gate")
         self.declare_parameter("cmd_vel_out_topic", "cmd_vel")
@@ -305,6 +307,18 @@ class GateNode(Node):
         self._pose = (0.0, 0.0, 0.0)
         self._odom_raw: tuple[float, float, float] | None = None
         self._have_odom = False
+        self._peer_sim = -math.inf
+        self._peer_fixes = {}
+        self._peer_idle = {}
+        members = {s.strip() for s in p("fleet_ids").value.split(",") if s.strip()}
+        self._members = [self.robot_id] + sorted(members - {self.robot_id})
+        if len(self._members) > 1:
+            for rid in self._members:
+                self.create_subscription(PoseStamped, f"/{rid}/scan_fix",
+                                         lambda msg, rid=rid: self._peer_pose(rid, msg), 1)
+                if rid != self.robot_id:
+                    self.create_subscription(String, f"/{rid}/drive_idle",
+                                             lambda msg, rid=rid: self._idle_pose(rid,msg), 1)
         # ---- which pose the verdict may rest on ---------------------------------------- #
         self._pose_source = str(p("pose_source").value)
         if self._pose_source not in VALID_SOURCES:
@@ -467,7 +481,30 @@ class GateNode(Node):
         """
         self._on_cmd(msg.twist)
 
+    def _idle_pose(self, rid, msg):
+        self._peer_idle.pop(rid, None)
+        try:
+            row = json.loads(msg.data)
+            if (isinstance(row, list) and len(row) == 3
+                    and all(type(v) in (float,int) and math.isfinite(v) for v in row)):
+                self._peer_idle[rid] = (row[0],row[1]-self._wall_start,row[2])
+        except (ValueError, OverflowError):
+            return
+
+    def _peer_pose(self, rid, msg):
+        pos, stamp = msg.pose.position, msg.header.stamp
+        if msg.header.frame_id != "map":
+            self._peer_fixes.pop(rid, None)
+            return
+        self._peer_fixes[rid] = (pos.x, pos.y, stamp.sec+stamp.nanosec*1e-9, self._now())
+
     def _on_odom(self, msg: Odometry) -> None:
+        stamp = msg.header.stamp
+        sim = stamp.sec + stamp.nanosec*1e-9
+        if sim < self._peer_sim:
+            self._peer_fixes.clear()
+            self._peer_idle.clear()
+        self._peer_sim = sim
         lin = msg.twist.twist.linear
         ang = msg.twist.twist.angular
         self._speed = math.hypot(float(lin.x), float(lin.y))
@@ -815,6 +852,7 @@ class GateNode(Node):
             state_epoch=None,
             wants_protected_zone=self._wants_protected_zone,
             dt_s=self.dt_nominal,
+            peer_veto=peer_guard(self._members, self._peer_fixes, self._peer_sim, wall, self._peer_idle),
         )
 
         msg = Twist()

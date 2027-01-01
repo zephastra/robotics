@@ -20,6 +20,7 @@ string route_segment_id
 string resource_bundle_id
 uint32 permit_generation
 float64 timeout_sim_s
+float64 service_duration_s
 int32 allowed_retries
 string[] preconditions
 ---

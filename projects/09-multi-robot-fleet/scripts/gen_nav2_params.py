@@ -84,7 +84,7 @@ STOCK_CANDIDATES = [
     Path("/opt/ros/lyrical/share/nav2_bringup/params/nav2_params.yaml"),
 ]
 
-FOOTPRINT = "[[0.30, 0.225], [0.30, -0.225], [-0.30, -0.225], [-0.30, 0.225]]"
+FOOTPRINT = "[[0.21, 0.225], [0.21, -0.225], [-0.39, -0.225], [-0.39, 0.225]]"
 
 HEADER = """# 009 fleet Nav2 parameters.
 #
@@ -222,7 +222,7 @@ EDITS: list[tuple[str, str, str, int | None, int | None]] = [
     (
         "every robot_base_frame (bt_navigator, both costmaps, behaviour) prefixed",
         r"^(\s*)robot_base_frame: base_link$",
-        r"\1robot_base_frame: __NS__/base_link",
+        r"\1robot_base_frame: __NS__/nav_pivot",
         4,
         None,
     ),
@@ -322,10 +322,47 @@ EDITS: list[tuple[str, str, str, int | None, int | None]] = [
         # again, so this cannot be undone by accident.
         "amcl update_min_d kept at or below the gate's escape hatch",
         r"^(\s*)update_min_d: 0\.25$",
-        r"\1update_min_d: 0.10",
+        r"\1update_min_d: 0.035",
         1,
         None,
     ),
+    # The odom edge now has laser corrections. Stock diffusion was enough
+    # to jump to a half-turn alias in either rectangular half of the map.
+    # Four fixed wheels scrub sideways during turns. AMCL's differential
+    # update interprets sub-centimetre displacement as forward travel,
+    # even when scan-corrected odometry measures lateral displacement.
+    # Only the particle prediction model changes. Nav2 stays nonholonomic.
+    ("skid-aware motion prediction",
+     r'^    robot_model_type: "nav2_amcl::DifferentialMotionModel"$',
+     '    robot_model_type: "nav2_amcl::OmniMotionModel"', 1, None),
+    ("scan corrected motion", r"^(    alpha[1-5]: )0\.2$", r"\g<1>0.004", 5, None),
+    ("heading update", r"^(    update_min_a: )0\.2$", r"\g<1>0.065", 1, None),
+    ("range likelihood at grid resolution", r"^(    sigma_hit: )0\.2$", r"\g<1>0.05", 1, None),
+    # Avoid MPPI's expensive trajectory rollouts and its observed cycling
+    # outside the tightened station window. Keep Nav2 path and collision checks.
+    ("differential drive regulated pursuit",
+     r'^    FollowPath:\n      plugin: "nav2_mppi_controller::MPPIController"[\s\S]*?(?=^local_costmap:)',
+     """    FollowPath:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      max_linear_vel: 0.30
+      max_angular_vel: 0.55
+      lookahead_dist: 0.45
+      use_velocity_scaled_lookahead_dist: false
+      min_approach_linear_velocity: 0.035
+      approach_velocity_scaling_dist: 0.35
+      regulated_linear_scaling_min_speed: 0.055
+      use_rotate_to_heading: true
+      rotate_to_heading_min_angle: 0.22
+      rotate_to_heading_angular_vel: 0.42
+      max_angular_accel: 0.8
+      use_collision_detection: true
+      max_allowed_time_to_collision_up_to_carrot: 1.2
+      allow_reversing: false
+
+""", 1, None),
+    ("station position", r"^(      xy_goal_tolerance: )0\.25$", r"\g<1>0.08", 1, None),
+    ("station heading", r"^(      yaw_goal_tolerance: )0\.25$", r"\g<1>0.11", 1, None),
+    ("resolve slow approach", r"^(      required_movement_radius: )0\.5$", r"\g<1>0.12", 1, None),
 ]
 
 # Inserted into the amcl block so localisation starts from the spawn pose instead of

@@ -6,7 +6,8 @@ the system it is recording, and its numbers would then be about itself.
 
 WHAT IT RECORDS, AND WHY EACH PART IS SEPARATED
 -----------------------------------------------
-* `truth`     -- Gazebo's own `dynamic_pose` stream. The arbiter. Its slots carry no names
+* `truth`     -- Gazebo's own `dynamic_pose` stream. Labelled runs record native model
+                 names, then index by requested robot order. The old ROS slots carry no names
                  (measured: 2816 of 2816 `child_frame_id` values empty), so they are
                  identified later by geometry. Yaw IS recorded, unlike the P4 sampler, so a
                  future judgement can use the real oriented footprint instead of a
@@ -143,12 +144,14 @@ class Recorder(Node):
         #: the node's callback group is MutuallyExclusive (P6, measured).
         self._outstanding: dict[str, object] = {}
 
-        self.create_subscription(TFMessage, truth_topic, self._on_truth, truth_qos())
+        self._frame = None
+        if not label:
+            self.create_subscription(TFMessage, truth_topic, self._on_truth, truth_qos())
         if label:
             self._finish_frame = threading.Event()
             self._native_done = False
-            # Keep the original ROS witness untouched. The bridge drops Pose_V's
-            # header; the independent native stream retains simulation time.
+            # The bridge strips model names and can leave a backlog of old poses.
+            # Both the raw audit and the 20 Hz join use the same named frame.
             from gz.transport import Node as TransportNode
             from gz.msgs.pose_v_pb2 import Pose_V
             self.native = TransportNode()
@@ -225,8 +228,11 @@ class Recorder(Node):
         stamp = message.header.stamp
         poses = {p.name: [p.position.x, p.position.y, yaw_from_quaternion(p.orientation)]
                  for p in message.pose if p.name in self.robots}
-        self.native_file.write(json.dumps(dict(mono=time.monotonic(), poses=poses,
-                                               ns=stamp.sec*1000000000+stamp.nsec))+"\n")
+        mono, ns = time.monotonic(), stamp.sec*1000000000+stamp.nsec
+        self.native_file.write(json.dumps(dict(mono=mono, poses=poses, ns=ns))+"\n")
+        self.truth_widths.append(len(message.pose))
+        self.truth_messages += 1
+        self._frame = (mono, ns, poses)
         if getattr(self, "_closing", False):
             self._finish_frame.set()
 
@@ -345,6 +351,11 @@ class Recorder(Node):
         if getattr(self, "_closing", False):
             return
         self._poll_claims()
+        frame = getattr(self, "_frame", None)
+        if frame is not None:
+            from .named_trace import named_slots
+            self.truth_mono, ns, poses = frame
+            self.truth, self.truth_stamp_ns = named_slots(self.robots, poses, ns)
         self.samples.append({
             "t": round(time.monotonic() - self.t0, 3),
             "truth_mono": getattr(self, "truth_mono", None),
@@ -368,7 +379,8 @@ class Recorder(Node):
             },
         })
 
-        if self.samples[-1]["truth"] and not getattr(self, "_ready_sent", False):
+        if (self.samples[-1]["truth"] and (frame is None or len(self.truth) == len(self.robots))
+                and not getattr(self, "_ready_sent", False)):
             (self.out_dir / f"truth-ready-{self.label}").write_text("1")
             self._ready_sent = True
 
@@ -387,11 +399,13 @@ class Recorder(Node):
             # evidence that an index is not a stable identity (measured: 8/16/24 in one run).
             "truth_widths": widths,
             "truth_slots_recorded": max((len(self.truth), 0)),
-            "truth_qos_depth": TRUTH_QOS_DEPTH,
+            "truth_qos_depth": None if self.label else TRUTH_QOS_DEPTH,
+            "truth_source": "named_pose_v" if self.label else "ros_tf",
             # `links_per_model` used to be reported here. It asserted a model's link count as
             # a fact and the fact was wrong (two models are 16 transforms with both model
             # frames first), so reporting it invited the arithmetic that caused the fault.
-            "truth_note": (
+            "truth_note": ("named Gazebo models in robots order, verified against spawns"
+                           if self.label else
                 "every transform index is recorded; identity is decided by judge."
                 "attribute_truth from where each slot started, never from the index"),
             "robots": self.robots,

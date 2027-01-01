@@ -91,8 +91,10 @@ class NavGoal(Node):
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = "map"
         goal.pose.header.stamp = self.get_clock().now().to_msg()
-        goal.pose.pose.position.x = float(x)
-        goal.pose.pose.position.y = float(y)
+        from fleet_core.geometry import nav_target
+        nx, ny, _ = nav_target(x, y, yaw)
+        goal.pose.pose.position.x = float(nx)
+        goal.pose.pose.position.y = float(ny)
         goal.pose.pose.position.z = 0.0
         goal.pose.pose.orientation.z = math.sin(float(yaw) / 2.0)
         goal.pose.pose.orientation.w = math.cos(float(yaw) / 2.0)

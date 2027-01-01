@@ -17,6 +17,7 @@
   <depend>lifecycle_msgs</depend>
   <!-- bt_navigator/get_state: the adapter asks instead of assuming (D-P5-23) -->
   <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>tf2_msgs</depend>

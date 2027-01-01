@@ -56,6 +56,7 @@ from pathlib import Path
 
 import rclpy
 import yaml
+from fleet_core.legs import charge_exit, cleared_pad, leg_command_id
 from fleet_core import (
     Allocator,
     BatteryModel,
@@ -310,6 +311,7 @@ class TaskService(Node):
         self.allocator = Allocator(self.cfg)
         self.battery = BatteryModel(self.cfg)
         self.chargers = ChargerAllocator(self.cfg)
+        self._pad_motion = set()
 
         self.states: dict[str, CoreRobotState] = {
             rid: CoreRobotState(rid, battery_wh=self.cfg.robots[rid].battery_capacity_wh)
@@ -1241,6 +1243,28 @@ class TaskService(Node):
         run.waits = 0
         if run.cursor >= len(run.legs):
             if task.spec.kind.value == "return_to_charge":
+                if role is LegRole.EXIT_CHARGER:
+                    # A successful action alone is not proof that the previous
+                    # occupant has moved out of the next robot's approach.
+                    state = self.states[rid]
+                    pad = run.legs[-2]
+                    if (self.chargers.holder(rid) != pad.target_name or
+                            not cleared_pad(pad, (state.x, state.y),
+                                            self._fresh(rid, now) and state.position_known,
+                                            stopped, run.legs[-1])):
+                        self._park_robot(rid, "charger exit unconfirmed")
+                        self._park(item.task_id, "charger exit unconfirmed, pad retained",
+                                   reason=ReasonCode.RESOURCE_UNKNOWN)
+                        return
+                    self._emit("charger_cleared", item.task_id, {"robot":rid,
+                               "charger":pad.target_name, "x":state.x, "y":state.y})
+                    self._pad_motion.discard(rid)
+                    self.machine.succeed(item.task_id, now=now)
+                    self._emit("charge_succeeded", item.task_id,
+                               {"robot":rid,"battery_wh":state.battery_wh,
+                                "battery_fraction":state.battery_fraction})
+                    self._release_robot(rid)
+                    return
                 # The drive is done; charging itself is observed, not commanded.
                 run.charging_since = now
                 return
@@ -1301,7 +1325,8 @@ class TaskService(Node):
                     )
                 return
         self.states[rid].executing = None
-        self.chargers.release(rid, now=self._now())
+        if rid not in self._pad_motion:
+            self.chargers.release(rid, now=self._now())
 
     def _watch_orphans(self, now: float) -> None:
         """Park a task that is assigned to a robot which is not executing it.
@@ -1568,8 +1593,9 @@ class TaskService(Node):
                 crossing = self.crossings.pop(rid, None)
                 if crossing:
                     self._kill_crossing(crossing)
-                # A vanished robot must not hold a charge pad or a payload forever.
-                self.chargers.drop_offline(rid, now=now)
+                # Link loss cannot certify physical clearance.
+                if rid not in self._pad_motion:
+                    self.chargers.drop_offline(rid, now=now)
                 self.states[rid].executing = None
 
     def _service_battery(self, now: float) -> None:
@@ -2036,7 +2062,7 @@ class TaskService(Node):
             if not self.leg_clients[rid].wait_for_server(timeout_sec=1.0):
                 self.get_logger().warning(f"{rid}: execute_leg action server absent")
                 continue
-            command_id = f"{task_id}/r{run.attempts}/{leg.leg_id}"
+            command_id = leg_command_id(task_id, run.attempts, leg.leg_id, run.waits)
             goal = ExecuteLeg.Goal()
             goal.schema_version = SCHEMA
             goal.task_id = task_id
@@ -2046,10 +2072,17 @@ class TaskService(Node):
             goal.expected_robot_boot_id = ""
             goal.dispatcher_epoch = int(self._epoch)
             goal.goal_station = leg.target_name
+            if leg.role is LegRole.EXIT_CHARGER:
+                goal.goal_x, goal.goal_y, goal.goal_yaw = leg.x, leg.y, leg.yaw
+            elif leg.role is LegRole.TO_CHARGER:
+                self._pad_motion.add(rid)
             goal.route_segment_id = leg.corridor_direction or ""
             goal.resource_bundle_id = ""
             goal.permit_generation = 0
             goal.timeout_sim_s = float(run.spec.timeout_sim_s) or self.leg_timeout_s
+            goal.service_duration_s = float(leg.service_duration_s)
+            if leg.role in (LegRole.PICK_SERVICE, LegRole.DROP_SERVICE):
+                goal.service_duration_s = goal.service_duration_s or 2.0
             goal.allowed_retries = int(run.spec.max_attempts)
 
             if self.ledger.get(task_id).state is TaskState.ASSIGNED:
@@ -2059,7 +2092,8 @@ class TaskService(Node):
             self.pending[rid] = PendingLeg(rid, task_id, leg, command_id, future, now)
             self._emit("leg_issued", task_id,
                        {"robot": rid, "leg": leg.leg_id, "command_id": command_id,
-                        "station": leg.target_name, "attempt": run.attempts})
+                        "station": leg.target_name, "attempt": run.attempts,
+                        "service_duration_s": goal.service_duration_s})
 
     def _complete_charging(self, now: float) -> None:
         for rid, task_id in self._active():
@@ -2067,13 +2101,24 @@ class TaskService(Node):
             if run is None or run.charging_since is None:
                 continue
             state = self.states[rid]
-            if state.operating_state != "CHARGING" and \
+            if self._fresh(rid, now) and state.position_known and state.operating_state != "CHARGING" and \
                     self.battery.may_resume_service(rid, state.battery_wh):
-                self.machine.succeed(task_id, now=now)
-                self._emit("charge_succeeded", task_id,
-                           {"robot": rid, "battery_wh": state.battery_wh,
-                            "battery_fraction": state.battery_fraction})
-                self._release_robot(rid)
+                pad = run.legs[-1]
+                others = [(key,s) for key,s in self.states.items() if key != rid]
+                known = all(self._fresh(key, now) and s.position_known for key,s in others)
+                exit_leg = charge_exit(
+                    pad, [(s.x,s.y) for _,s in others],
+                    waiting=bool(self.chargers.queue_for(pad.target_name))) if known else None
+                if not exit_leg:
+                    self._park_robot(rid, "missing charger exit")
+                    self._park(task_id, "missing charger exit, pad retained",
+                               reason=ReasonCode.RESOURCE_UNKNOWN)
+                    run.charging_since = None
+                    continue
+                self._emit("charge_ready", task_id, {"robot":rid,
+                           "charger":run.legs[-1].target_name})
+                run.legs += (exit_leg,)
+                run.charging_since = None
                 continue
             if now - run.charging_since > CHARGE_TIMEOUT_S:
                 self._park(task_id, f"charging did not finish within {CHARGE_TIMEOUT_S:.0f}s",

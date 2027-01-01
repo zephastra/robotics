@@ -261,3 +261,13 @@ def test_both_new_parameters_are_declared():
     service = _source(SERVICE)
     assert 'declare_parameter("nav2_ready_timeout_s"' in adapter
     assert 'declare_parameter("wait_budget_per_task"' in service
+
+
+def test_deferred_command_bypasses_only_its_own_terminal_cache_entry():
+    from fleet_core.legs import leg_command_id
+    assert leg_command_id("pick", 1, "to_pick-0", 0) == "pick/r1/to_pick-0"
+    keys = [leg_command_id("pick", a, "to_pick-0", w) for a in range(2) for w in range(4)]
+    assert len(set(keys)) == len(keys)
+    assert keys[1] == leg_command_id("pick", 0, "to_pick-0", 1)
+    assert "leg_command_id(task_id, run.attempts, leg.leg_id, run.waits)" in _segment(SERVICE, "_issue_legs")
+    assert "goal.command_id in self._done_commands" in _source(ADAPTER)

@@ -29,6 +29,22 @@ from typing import Iterable, Sequence
 
 Point = tuple[float, float]
 
+# Empirical centre of rotation for the warehouse four-wheel drive. Only
+# navigation follows this frame. All physical poses and gates use the centre.
+NAV_OFFSET = 0.09
+
+
+def nav_target(x: float, y: float, yaw: float):
+    return x + NAV_OFFSET * math.cos(yaw), y + NAV_OFFSET * math.sin(yaw), yaw
+
+
+def passage_pose(node, outbound):
+    """At the intermediate buffer, face the next lane instead of turning twice."""
+    yaw = node.yaw
+    if outbound and (node.x, node.y) != (outbound.x, outbound.y):
+        yaw = math.atan2(outbound.y - node.y, outbound.x - node.x)
+    return node.x, node.y, yaw
+
 
 # --------------------------------------------------------------------------- #
 # rectangles

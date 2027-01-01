@@ -171,6 +171,7 @@ def _say(msg: str, indent: int = 0) -> None:
 class CaseDir:
     def __init__(self, base: Path, case: str, seed: int) -> None:
         self.name = case if seed == 1 else f"{case}_seed{seed}"
+        self.seed = seed
         self.path = base / self.name
         self.path.mkdir(parents=True, exist_ok=False)
         self.stdout = (self.path / "stdout.log").open("w", encoding="utf-8")
@@ -249,6 +250,7 @@ class Fleet:
         import uuid
         self.owner = uuid.uuid4().hex
         env = {**os.environ, "FLEET009_OWNER": self.owner}
+        env.update(FLEET009_SEED=str(self.dir.seed), FLEET009_NATIVE_ONLY="1")
         env.pop("FLEET009_SIM_CPUS", None)
         if _CPU_GROUPS:
             env["FLEET009_SIM_CPUS"] = _affinity("gazebo")[-1]
@@ -347,7 +349,16 @@ class Fleet:
         /proc/<pid>/cmdline and skipping our own pid cannot do that.
         """
         counts = {p: 0 for p in cls.LEFTOVER_PATTERNS}
-        mine = {os.getpid(), os.getppid()}
+        # A parent shell may contain a build command naming 'nav2_' or
+        # 'gz sim'. Exclude ancestors only, never an unrelated process.
+        mine = set()
+        parent = os.getpid()
+        while parent > 0 and parent not in mine:
+            mine.add(parent)
+            try:
+                parent = int(Path(f"/proc/{parent}/stat").read_text().rsplit(")",1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                break
         for entry in os.listdir("/proc"):
             if not entry.isdigit() or int(entry) in mine:
                 continue
@@ -479,7 +490,7 @@ def judge_case_dir(root: Path, case_dir: "CaseDir") -> dict:
 
 
 def safety_from_judgement(result: dict) -> tuple[str, str]:
-    """The two safety properties, and nothing else, become `safety_outcome`."""
+    """Keep unused checks NOT_RUN. A separate swept trace can prove non-entry."""
     by_name = {c["check"]: c for c in result.get("checks") or []}
     verdicts = []
     for name in SAFETY_CHECKS:
@@ -493,6 +504,18 @@ def safety_from_judgement(result: dict) -> tuple[str, str]:
         return ("FAIL", "; ".join(f"{n}: {d}" for n, _v, d in failed))
     if "truth_interrupted" in by_name:
         return ("UNKNOWN", "truth interrupted: the recording covers only a prefix")
+    sweep = result.get("native_envelope")
+    if sweep is not None:
+        if not sweep.get("complete") or not sweep.get("identity_verified"):
+            return "UNKNOWN", "incomplete native coverage or unverified robot identity"
+        if sweep.get("overlap"):
+            return "FAIL", "named vehicle footprint overlap"
+        if sweep.get("possible_pair"):
+            return "UNKNOWN", "vehicle separation unresolved"
+        if (sweep.get("clear") and all(v == "NOT_RUN" for _,v,_ in verdicts)
+                and by_name.get("truth_attribution", {}).get("verdict") == "PASS"
+                and all("no robot's footprint overlapped" in d for _,_,d in verdicts)):
+            return "PASS", "native swept separation and non-entry verified; entry checks NOT_RUN"
     not_run = [v for v in verdicts if v[1] != "PASS"]
     if not_run:
         return ("UNKNOWN", "; ".join(f"{n} is {v}" for n, v, _d in not_run))
@@ -1133,7 +1156,7 @@ def _sim_now() -> "float | None":
     """
     try:
         proc = subprocess.run(
-            ["ros2", "topic", "echo", "--once", "--field", "clock.sec", "/clock"],
+            ["ros2", "topic", "echo", "--no-daemon", "--once", "--field", "clock.sec", "/clock"],
             capture_output=True, text=True, timeout=15)
         if proc.returncode:
             return None
@@ -1250,6 +1273,11 @@ def stationary_tail(frames, robot):
 def receiver_history(directory):
     path = directory / "runtime/drive-r01.jsonl"
     return [json.loads(s) for s in path.read_text().splitlines() if s.endswith("}")] if path.is_file() else []
+
+
+def observing_loss(case, pending, record, now):
+    return (case == "F09" and not pending and "fault_mono" in record
+            and now < record["fault_mono"]+25.)
 
 
 def loss_response(case, directory, record, final, observed):
@@ -1597,6 +1625,23 @@ def launch_error_tail(case_dir: "CaseDir", lines: int = 4) -> str:
     return " | ".join(errors[-lines:])
 
 
+def await_native_end(path, end, *, timeout=1.):
+    """Wait for independent evidence past the fixed endpoint, never move it."""
+    deadline = time.monotonic()+timeout
+    while True:
+        try:
+            with path.open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, 2)-4096))
+                lines = stream.read().splitlines(keepends=True)
+            if lines and lines[-1].endswith(b"\n") and json.loads(lines[-1])["mono"] >= end:
+                return True
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.01)
+
+
 def _stop_and_judge(root: Path, case_dir: "CaseDir", recorder: TruthRecorder,
                     record: dict) -> None:
     """Stop the recorder, judge the case, and write both verdicts into `record`.
@@ -1605,6 +1650,10 @@ def _stop_and_judge(root: Path, case_dir: "CaseDir", recorder: TruthRecorder,
     as UNKNOWN with its reason -- not thrown as an exception, which would replace whatever the
     case established with "the runner crashed".
     """
+    end = record.get("end_mono", time.monotonic())
+    if "end_mono" not in record:
+        record["end_bracket_seen"] = await_native_end(
+            case_dir.path / f"native-{recorder.label}.jsonl", end)
     audit = recorder.stop()
     source = recorder.samples_file()
     record["recorder"] = {
@@ -1642,6 +1691,23 @@ def _stop_and_judge(root: Path, case_dir: "CaseDir", recorder: TruthRecorder,
         return
 
     label = judge_path(case_dir, recorder.label)
+    native = case_dir.path / f"native-{recorder.label}.jsonl"
+    try:
+        from fleet_core import validate_traffic_config
+        from fleet_evaluation.named_trace import envelope
+        traffic = validate_traffic_config(yaml.safe_load((root / "config/resources.yaml").read_text()))
+        rects = [rect.expanded(traffic.footprint_margin_m)
+                 for region in traffic.resources.values() for rect in region.rects]
+        with native.open() as stream:
+            sweep = envelope(map(json.loads, stream), recorder.runs, rects,
+                             record.get("ready_mono"), end, pause=record.get("confirmed_pause"))
+        sweep["identity_verified"] = (
+            audit.get("truth_source") == "named_pose_v" and
+            judged.get("truth_mapping") == {str(i):r for i,r in enumerate(recorder.runs)})
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        sweep = dict(complete=False, error=str(exc))
+    judged["native_envelope"] = record["native_envelope"] = sweep
+    record["end_mono"] = end
     label.write_text(json.dumps(judged, indent=2, sort_keys=True), encoding="utf-8")
     outcome, why = safety_from_judgement(judged)
     native = case_dir.path / f"native-{recorder.label}.jsonl"
@@ -1704,12 +1770,14 @@ def check_second_run(root, directory, runs, scenario, first_epoch, record):
     fleet = Fleet(root, runs, scenario, sub)
     rec = TruthRecorder(sub, runs, sub.name)
     driver = None
+    second = record["second_recording"] = {"notes": []}
     try:
         driver = Driver(runs)
         fleet.start()
         rec.start()
         if not wait_for_ready(driver, sub.stdout):
             return False, "second fleet was not ready"
+        second["ready_mono"] = time.monotonic()
         client = driver.node.create_client(Trigger, "/fleet/status")
         reply = driver.call(client, Trigger.Request())
         book = json.loads(reply.message) if reply and reply.success else {}
@@ -1722,10 +1790,12 @@ def check_second_run(root, directory, runs, scenario, first_epoch, record):
         try:
             if driver:
                 driver.close()
+            second["end_mono"] = time.monotonic()
+            second["end_bracket_seen"] = await_native_end(
+                sub.path / f"native-{rec.label}.jsonl", second["end_mono"])
             record["second_teardown"] = fleet.stop()
         finally:
             try:
-                second = record["second_recording"] = {"notes": []}
                 _stop_and_judge(root, sub, rec, second)
             finally:
                 sub.close()
@@ -1840,7 +1910,11 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                                   mid=book.get("resources", {}).get("mid"),
                                   opposite=book.get("robots", {}).get("r02", {}).get("live_id")))
                 if not steps and link.get("blocked_at") and time.monotonic() > link["deadline"]+15:
-                    break
+                    # F10 needs both custody records; an arbitrary 15 s tail
+                    # can end while the second robot is still serving its pad.
+                    if case != "F10" or all(_payload_holders(final).get(s["cargo"]) == s["runner"]
+                                             for s in body["submit"]):
+                        break
                 if (case == "F09" and not steps and time.monotonic() > record["fault_mono"]+25
                         and not fresh and (trace[-1]["mid"] or {}).get("state") == "UNKNOWN"):
                     break
@@ -1887,6 +1961,9 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                     if case != "I08" or fleet.proc is None or fleet.proc.poll() is not None:
                         return False, "first run inactive"
                     record["first_epoch"] = final.get("epoch")
+                    record["end_mono"] = time.monotonic()
+                    record["end_bracket_seen"] = await_native_end(
+                        case_dir.path / f"native-{recorder.label}.jsonl", record["end_mono"])
                     driver.close()
                     driver = None
                     record["teardown"] = fleet.stop()
@@ -1902,6 +1979,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                 ok, note = fire_step(driver, step, case_dir, recorder=recorder,
                                      owner=fleet.owner, terminate=terminate)
                 if case == "I04" and ok and do["action"] == "pause_world":
+                    record["pause_request"] = record["fault_mono"]
                     pids = find_processes(process_pattern("r01","nav2_adapter"))
                     if len(pids) != 1 or not owned_signal(pids[0], fleet.owner, signal.SIGSTOP):
                         raise CaseFailed("cannot suspend this run's adapter")
@@ -1915,6 +1993,10 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                             time.sleep(.2)
                     finally:
                         record["adapter_resumed"] = owned_signal(pids[0],fleet.owner,signal.SIGCONT)
+                if (case == "I04" and ok and do["action"] == "resume_world"
+                        and "pause_request" in record and record.get("stale_during_pause")
+                        and record.get("adapter_resumed")):
+                    record["confirmed_pause"] = [record["pause_request"], time.monotonic()]
                 if do["action"] == "stop_truth_collector" and ok:
                     record.update(truth_gap_recorded=True, truth_gap_detail=note)
                 record["steps_fired"].append({"note": note, "ok": ok})
@@ -1980,6 +2062,9 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                     if time.monotonic() < until:
                         time.sleep(.2)
                         continue
+            if settled and observing_loss(case, bool(steps), record, time.monotonic()):
+                time.sleep(.25)
+                continue
             if settled and not (case == "I03" and steps and
                                 tasks.get("i03-run", {}).get("state") == "CANCELED"):
                 break
@@ -2104,6 +2189,7 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
                       and states[0] == "NEEDS_ATTENTION")
             held = _payload_holders(final)
             custody = all(held.get(spec["cargo"]) == spec["runner"] for spec in body["submit"])
+            record["f10"].update(custody=custody, parked=bool(parked))
             retained = record["f10"]["occupancy"]["status"] == "CONTINUOUS_HOLD"
             behaviour.append(permit_withdrawal_confirm(not locked, ack, bool(
                 parked and custody and retained and stop["confirmed"])).ok)
@@ -2322,6 +2408,19 @@ def run_case(case: str, body: dict, seed: int, base: Path, root: Path,
             from fleet_core.stage2_capabilities import truth_absence_is_reported
             behaviour.append(truth_absence_is_reported(record).ok and
                              record["safety_outcome"] == "UNKNOWN")
+        elif record.get("native_sampling", {}).get("continuous"):
+            from fleet_evaluation.named_trace import station_audit
+            events = [json.loads(line) for line in (fleet.runtime / "events.jsonl").read_text().splitlines()]
+            stations = yaml.safe_load((root / "config/fleet.yaml").read_text())["stations"]
+            with (case_dir.path / f"native-{case_dir.name}.jsonl").open() as stream:
+                audit = station_audit(list(map(json.loads, stream)), events, stations)
+            record["station_audit"] = audit
+            if audit:
+                behaviour.append(all(item["ok"] for item in audit))
+            for task in observed:
+                if task.get("state") == "SUCCEEDED" and task.get("payload_id"):
+                    confirmed = [i["kind"] for i in audit if i["task"] == task["task_id"]]
+                    behaviour.append(confirmed == ["picked", "delivered"])
         if final.get("tick_errors", 0):
             behaviour.append(False)
             record["notes"].append("task service tick errors detected")
@@ -2407,8 +2506,9 @@ def write_report(base: Path, records: list[dict], stamp: str, plan: dict) -> Non
         "Every case that ran carries a `samples-<case>.jsonl` written by"
         " `fleet_evaluation`'s recorder and a `judge-<case>.json` written from it by"
         " `fleet_evaluation.judge`, which reads the simulator's own body poses rather than"
-        " the robots' estimates. `safety_outcome` is derived from the judge's two safety"
-        " properties only; pose error and the claim cross-checks are in `truth.checks` where"
+        " the robots' estimates. `safety_outcome` uses reservation checks and the native"
+        " footprint sweep. Non-entry evidence is independent of unexercised checks."
+        " Pose error and the claim cross-checks are in `truth.checks` where"
         " they can be read as what they are.",
         "",
         ("A safety verdict that could not be established is an infrastructure result, not a"
@@ -2435,6 +2535,9 @@ def main(argv: "list[str] | None" = None) -> int:
                          "client killed at any moment, a run that long cannot be "
                          "completed, so this overrides the seed set instead of extending "
                          "it. It changes nothing about what a seed means.")
+    ap.add_argument("--serial-workers", action="store_true",
+                    help="use a fresh process and Gazebo partition per case, strictly serial")
+    ap.add_argument("--worker-stamp", help=argparse.SUPPRESS)
     ap.add_argument("--dry-run", action="store_true",
                     help="resolve and print the plan; starts nothing")
     ap.add_argument("--split-cpus", action="store_true",
@@ -2511,12 +2614,31 @@ def main(argv: "list[str] | None" = None) -> int:
         _say("  dry run: nothing was started")
         return 0
 
+    if args.worker_stamp:
+        import re
+        if len(runs) != 1 or not re.fullmatch(r"\d{8}T\d{6}Z", args.worker_stamp):
+            ap.error("worker requires one case and an existing batch")
+        dest = root / "reports" / f"batch_{args.worker_stamp}"
+        if not (dest / "manifest.json").is_file():
+            ap.error("missing batch manifest")
+        r = runs[0]
+        run_case(r["case"], r["body"], r["seed"], dest, root, manifest_path)
+        return 0  # Worker produced a record. Only the parent judges the batch.
+
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     base = root / "reports" / f"batch_{stamp}"
     base.mkdir(parents=True, exist_ok=False)
     (base / "manifest.json").write_text(json.dumps({
         "stamp": stamp,
         "cpu_groups": _CPU_GROUPS,
+        "render_env": {k:os.environ.get(k) for k in (
+            "GALLIUM_DRIVER", "MESA_D3D12_DEFAULT_ADAPTER_NAME",
+            "LIBGL_ALWAYS_SOFTWARE", "LP_NUM_THREADS","OMP_NUM_THREADS","OPENBLAS_NUM_THREADS")},
+        "serial_workers": args.serial_workers,
+        "seed_targets": ["gz sim", "amcl"],
+        "native_only": True,
+        "ros_domain": os.environ.get("ROS_DOMAIN_ID"),
+        "partition": os.environ.get("GZ_PARTITION"),
         "manifest": str(manifest_path.relative_to(root)),
         "backend": manifest.get("backend", "gazebo_nav2"),
         "plan": plan,
@@ -2528,7 +2650,30 @@ def main(argv: "list[str] | None" = None) -> int:
     for r in runs:
         _say(f"  --- {r['case']} seed {r['seed']} " + "-" * 40)
         try:
-            records.append(run_case(r["case"], r["body"], r["seed"], base, root, manifest_path))
+            if args.serial_workers:
+                name = r["case"] + (f"_seed{r['seed']}" if r["seed"] != 1 else "")
+                command = [sys.executable, str(Path(__file__).resolve()), "--root", str(root),
+                           "--manifest", str(manifest_path), "--worker-stamp", stamp,
+                           "--only", r["case"], "--seeds", str(r["seed"])]
+                if args.split_cpus:
+                    command.append("--split-cpus")
+                env = dict(os.environ, GZ_PARTITION=f"fleet009_{stamp}_{name}")
+                with (base / f"{name}.log").open("x") as log:
+                    rc = subprocess.call(command, env=env, stdout=log, stderr=subprocess.STDOUT)
+                report = base / name / "summary.json"
+                if rc or not report.is_file():
+                    (base / "partial.json").write_text(json.dumps(records, indent=2))
+                    _say(f"  {name}: worker stopped (exit {rc}); incomplete batch")
+                    return 5
+                record = json.loads(report.read_text())
+                if (record["case"], record["seed"]) != (r["case"],r["seed"]):
+                    raise RuntimeError("worker case identity mismatch")
+                records.append(record)
+            else:
+                records.append(run_case(r["case"], r["body"], r["seed"], base, root, manifest_path))
+            item = records[-1]
+            _say(f"    {item['case']} {item['seed']} task={item['task_outcome']} "
+                 f"behavior={item['expected_behavior_outcome']} safety={item['safety_outcome']}")
         except KeyboardInterrupt:
             write_report(base, records, stamp, plan)
             (base / "partial.json").write_text(json.dumps(records, indent=2))
@@ -2540,14 +2685,15 @@ def main(argv: "list[str] | None" = None) -> int:
 
     ran = [r for r in records if r["task_outcome"] != "NOT_RUN"]
     failed = [r for r in ran if r["task_outcome"] != r.get("expected_task","SUCCEEDED")]
-    bad_behaviour = [r for r in ran if r["expected_behavior_outcome"] == "FAIL"]
+    bad_behaviour = [r for r in ran if r["expected_behavior_outcome"] != "PASS"]
     blocked = [r for r in records if r["task_outcome"] == "NOT_RUN"]
     # A declared safety expectation that did not hold is a case failure (section 9, exit 4).
     # A safety property that could not be judged at all is a sampling problem (exit 5).
     # Collapsing the two would let "we could not look" read as "we looked and it was fine",
     # which is the one confusion section 1 exists to prevent.
     safety_contradicted = [r for r in ran
-                           if r["safety_outcome"] != r.get("expected_safety", "UNKNOWN")]
+                           if r["safety_outcome"] != "PASS" or
+                              r["safety_outcome"] != r.get("expected_safety", "UNKNOWN")]
     safety_unjudged = [r for r in safety_contradicted if r["safety_outcome"] == "UNKNOWN"]
 
     _say("")

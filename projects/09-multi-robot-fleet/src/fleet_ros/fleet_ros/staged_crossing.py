@@ -5,7 +5,7 @@ The sequence, and why each stage exists (CONTRACTS section 8):
 
     1. drive to the WAIT node            -- an unpermitted robot may go no further
     2. AcquirePassage                    -- the atomic bundle, asked for from a legal place
-    3. drive to the EXIT node            -- the crossing leg, now authorised
+    3. drive via ALIGN to EXIT           -- turn toward RELEASE at the exit buffer
     4. drive to the RELEASE node         -- still under the same permit, but outside
     5. ConfirmClear                      -- evidence, verified by the coordinator
     6. release the permit locally        -- only now, and only on a verified clear
@@ -371,8 +371,10 @@ class StagedCrossing(Node):
         # runs on the wall clock while Nav2 runs on /clock, and a wall-clock stamp makes
         # Nav2 report "Lookup would require extrapolation", which points at TF instead of
         # at the stamp that caused it.
-        goal.pose.pose.position.x = float(x)
-        goal.pose.pose.position.y = float(y)
+        from fleet_core.geometry import nav_target
+        nx, ny, _ = nav_target(x, y, 0.)
+        goal.pose.pose.position.x = float(nx)
+        goal.pose.pose.position.y = float(ny)
         goal.pose.pose.orientation.w = 1.0
 
         send = self.nav_client.send_goal_async(goal, feedback_callback=self._on_feedback)
@@ -416,8 +418,10 @@ class StagedCrossing(Node):
     # ------------------------------------------------------------------ #
 
     def node_pose(self, name: str) -> tuple[float, float, float]:
-        n = self.cfg.nodes[name]
-        return (n.x, n.y, n.yaw)
+        from fleet_core.geometry import passage_pose
+        outbound = (self.cfg.nodes[self.dspec.release_node]
+                    if name == self.dspec.exit_node else None)
+        return passage_pose(self.cfg.nodes[name], outbound)
 
     def _wait(self, client, label: str, timeout_s: float = 30.0) -> bool:
         self.get_logger().info(f"waiting for {label} ...")
@@ -493,8 +497,10 @@ class StagedCrossing(Node):
         # system is a request to extrapolate years into the future, and the error it
         # produces -- "Lookup would require extrapolation" -- points at TF rather than
         # at the stamp that caused it.
-        goal.pose.pose.position.x = float(x)
-        goal.pose.pose.position.y = float(y)
+        from fleet_core.geometry import nav_target
+        nx, ny, _ = nav_target(x, y, yaw)
+        goal.pose.pose.position.x = float(nx)
+        goal.pose.pose.position.y = float(ny)
         goal.pose.pose.orientation.z = float(math.sin(yaw / 2.0))
         goal.pose.pose.orientation.w = float(math.cos(yaw / 2.0))
 
@@ -596,7 +602,8 @@ class StagedCrossing(Node):
         status = str(res.result().status) if res.result() is not None else "UNKNOWN"
         # 4 == STATUS_SUCCEEDED in action_msgs/GoalStatus.
         ok = res.result() is not None and res.result().status == 4
-        return self._set_stage(label, ok, f"reached {name} (nav status {status})", t0, status)
+        verb = "reached" if ok else "did not reach"
+        return self._set_stage(label, ok, f"{verb} {name} (nav status {status})", t0, status)
 
     # ------------------------------------------------------------------ #
 
@@ -798,12 +805,10 @@ class StagedCrossing(Node):
             return self.report()
         self._set_stage("nav2", True, "navigate_to_pose action server available")
 
-        for label, name in (
-            ("stage_wait", self.dspec.wait_node),
-            ("stage_align", self.dspec.align_node),
-        ):
-            if not self.drive_to(name, label).ok:
-                return self.report()
+        # The alignment point lies in the braking envelope of a vehicle
+        # leaving the opposite side. Queue at the legal waiting point.
+        if not self.drive_to(self.dspec.wait_node, "stage_wait").ok:
+            return self.report()
 
         acquired = self.acquire()
         if not acquired.ok:
@@ -816,6 +821,11 @@ class StagedCrossing(Node):
         self.run_deadline = self.policy.after_queue(
             self.run_deadline, acquired.elapsed_s, self.started_at, self.timeout_s)
 
+        # drive_to renews the grant even during alignment. A failed alignment
+        # is never evidence of clearance. Expiry keeps the resource locked.
+        if not self.drive_to(self.dspec.align_node, "stage_align").ok:
+            return self.report()
+
         # ---- may we still afford the passage? (D-P17-08) ------------------------ #
         # AFTER the grant: the queue credit is applied above, so this is the first moment the
         # remaining budget is the real one. BEFORE stage_cross: the decision is whether to
@@ -825,10 +835,11 @@ class StagedCrossing(Node):
                 self.expected_passage_s, time.monotonic(), self.run_deadline):
             self.stopped_by = STOP_RUN_DEADLINE
             self.insufficient_reserve = True
-            return self._set_stage(
+            self._set_stage(
                 "reserve", False,
                 self.policy.reserve_detail(self.expected_passage_s, time.monotonic(),
                                            self.run_deadline, "stage_cross"), t0=0.0)
+            return self.report()
 
         for label, name in (
             ("stage_cross", self.dspec.exit_node),

@@ -56,7 +56,9 @@ def iter_files() -> "list[Path]":
         for path in sorted(base.rglob("*")):
             if not path.is_file():
                 continue
-            if EXCLUDE_PARTS & set(path.parts):
+            # Parent directory names are outside this project's scope. A
+            # copy under reports/ must still freeze every source file.
+            if EXCLUDE_PARTS & set(path.relative_to(ROOT).parts):
                 continue
             # The manifest describes inputs, so it must not hash its own outputs.
             if path == MANIFEST or path == FROZEN_DOC:

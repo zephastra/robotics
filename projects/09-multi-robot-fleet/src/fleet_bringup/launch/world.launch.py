@@ -81,6 +81,8 @@ def _launch_setup(context, *args, **kwargs):
         actions.append(SetEnvironmentVariable("GZ_SIM_RESOURCE_PATH", joined))
 
     gz_cmd = ["gz", "sim", "-r", "-s", "-v", verbosity]
+    if "FLEET009_SEED" in os.environ:
+        gz_cmd.extend(["--seed", str(int(os.environ["FLEET009_SEED"]))])
     sim_cpus = os.environ.get("FLEET009_SIM_CPUS")
     if sim_cpus:
         if not all(v.isdecimal() for v in sim_cpus.split(",")):
@@ -100,7 +102,7 @@ def _launch_setup(context, *args, **kwargs):
             output="screen",
         ))
 
-    if truth_bridge:
+    if truth_bridge and os.environ.get("FLEET009_NATIVE_ONLY") != "1":
         # The topic name is derived from the world's own <world name=...> so it cannot
         # drift from the file it describes. Getting this wrong is silent: the ROS topic
         # exists with a publisher and never carries a message, which reads exactly like a

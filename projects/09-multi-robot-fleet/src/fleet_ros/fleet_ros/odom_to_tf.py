@@ -64,7 +64,8 @@ there is no longer more than one writer to interleave.
 WHAT THIS NODE DELIBERATELY DOES NOT DO
 ---------------------------------------
 * It does not publish `map -> odom`. That is AMCL's, and AMCL keeps it.
-* It does not use `tf_broadcast` or any transform cache. It copies a pose.
+* For the default warehouse it corrects wheel slip using laser endpoints
+  against the static wall faces. Other maps retain the wheel-only edge.
 * It does not interpolate or extrapolate. The stamp is the odometry stamp; if a
   consumer wants a time in between it can ask tf2, which now has a well-ordered
   history to interpolate within.
@@ -80,11 +81,14 @@ parameters exist to override, not to be the source of truth.
 from __future__ import annotations
 
 import sys
+import math
 from typing import Any
 
 import rclpy
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import LaserScan
+from fleet_core.scan_odometry import ScanOdom
 from rclpy.node import Node
 from rclpy.qos import QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 from tf2_msgs.msg import TFMessage
@@ -127,6 +131,14 @@ class OdomToTf(Node):
 
         self._pub = self.create_publisher(TFMessage, tf_topic, tf_qos)
         self._sub = self.create_subscription(Odometry, odom_topic, self._on_odom, odom_qos)
+        self._filter = None
+        self._fixes = self._misses = 0
+        self.declare_parameter("warehouse_scan_fusion", False)
+        if self.get_parameter("warehouse_scan_fusion").value:
+            spawn = tuple(self.declare_parameter("spawn_"+k, 0.).value for k in ("x","y","yaw"))
+            self._filter = ScanOdom(spawn)
+            self._fix_pub = self.create_publisher(PoseStamped, "scan_fix", 1)
+            self.create_subscription(LaserScan, "scan", self._on_scan, odom_qos)
 
         self._count = 0
         self._last_parent = ""
@@ -139,6 +151,31 @@ class OdomToTf(Node):
             f"(parent={self._parent_param or '<from message>'}, "
             f"child={self._child_param or '<from message>'})"
         )
+
+    @staticmethod
+    def _stamp(msg):
+        return msg.header.stamp.sec + msg.header.stamp.nanosec*1e-9
+
+    def _on_scan(self, msg):
+        points = []
+        for i, r in enumerate(msg.ranges):
+            if msg.range_min < r < msg.range_max:
+                a = msg.angle_min + i*msg.angle_increment
+                points.append((.2+r*math.cos(a), r*math.sin(a)))
+        if self._filter.observe(self._stamp(msg), points):
+            self._fixes += 1
+            x,y,angle = self._filter.pose
+            fix = PoseStamped()
+            fix.header.frame_id = "map"
+            fix.header.stamp = msg.header.stamp
+            fix.pose.position.x, fix.pose.position.y = x,y
+            fix.pose.orientation.z = math.sin(angle*.5)
+            fix.pose.orientation.w = math.cos(angle*.5)
+            self._fix_pub.publish(fix)
+        else:
+            self._misses += 1
+        if (self._fixes+self._misses) % 250 == 1:
+            self.get_logger().info(f"scan corrections={self._fixes} rejected={self._misses}")
 
     def _on_odom(self, msg: Odometry) -> None:
         parent = self._parent_param or msg.header.frame_id
@@ -166,6 +203,14 @@ class OdomToTf(Node):
         t.transform.translation.y = msg.pose.pose.position.y
         t.transform.translation.z = msg.pose.pose.position.z
         t.transform.rotation = msg.pose.pose.orientation
+        if self._filter is not None:
+            q = msg.pose.pose.orientation
+            yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+            pos = msg.pose.pose.position
+            x, y, a = self._filter.step(self._stamp(msg), (pos.x, pos.y, yaw))
+            t.transform.translation.x, t.transform.translation.y = x, y
+            t.transform.rotation.x = t.transform.rotation.y = 0.
+            t.transform.rotation.z, t.transform.rotation.w = math.sin(.5*a), math.cos(.5*a)
 
         out = TFMessage()
         out.transforms = [t]

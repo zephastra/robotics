@@ -17,9 +17,16 @@ as a robot driving through the barrier rather than as a config error.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from enum import Enum
 
 from .domain import FleetConfig, PayloadMode, ReasonCode, TaskKind, TaskSpec, TrafficConfig
+
+
+def leg_command_id(task_id, attempt, leg_id, waits):
+    """A replay has the same key. Only a resolved deferral advances waits."""
+    suffix = f"/w{waits}" if waits else ""
+    return f"{task_id}/r{attempt}{suffix}/{leg_id}"
 
 
 class LegRole(str, Enum):
@@ -29,6 +36,7 @@ class LegRole(str, Enum):
     DROP_SERVICE = "DROP_SERVICE"
     TO_CHARGER = "TO_CHARGER"
     CHARGE_SERVICE = "CHARGE_SERVICE"
+    EXIT_CHARGER = "EXIT_CHARGER"
 
 
 @dataclass(frozen=True)
@@ -47,6 +55,28 @@ class Leg:
     @property
     def crosses_corridor(self) -> bool:
         return self.corridor_direction is not None
+
+
+def charge_exit(pad: Leg, peers=(), *, waiting=False):
+    """Park the first occupant farther along the lane if another car is queued."""
+    if (pad.role != LegRole.CHARGE_SERVICE or abs(pad.x) != 5. or pad.y != -3.8):
+        return None
+    x = math.copysign(1.45 if waiting else 3.25, pad.x)
+    for px, py in peers:
+        nearest = max(min(pad.x,x), min(px, max(pad.x,x)))
+        if not math.isfinite(px) or not math.hypot(px-nearest, py-pad.y) >= 1.45:
+            return None
+    return Leg("exit_charger", pad.index+1, LegRole.EXIT_CHARGER, "",
+               x, pad.y, 0. if pad.x < 0 else math.pi)
+
+
+def cleared_pad(pad, xy, fresh, stopped, planned=None):
+    target = charge_exit(pad) if planned is None else planned
+    if target not in (charge_exit(pad), charge_exit(pad, waiting=True)):
+        return False
+    return bool(fresh and stopped and target and
+                math.dist(xy, (target.x,target.y)) <= .30 and
+                math.dist(xy, (pad.x,pad.y)) >= 1.45)
 
 
 @dataclass(frozen=True)

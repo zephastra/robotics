@@ -48,7 +48,11 @@ import yaml
 from fleet_adapter import Nav2Readiness, should_wait_for_recovery
 from fleet_core import BatteryModel, ReasonCode, validate_fleet_config
 from fleet_core.pose_source import LocaliserPolicy, PoseSource
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from fleet_core.service_window import (
+    ServiceWindow, StationRefresh, approach, at_station, align_goal, service_only,
+)
+from std_srvs.srv import Empty
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
 from rclpy.action import ActionClient, ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -209,6 +213,13 @@ class Nav2Adapter(Node):
         self._ang = 0.0
         self._odom_stamp = None
         self._odom_seen = 0
+        self._dwell = None
+        self._dwell_ok = False
+        self._dwell_lock = threading.Lock()
+        self._fix = (None, -math.inf, -math.inf)
+        self._map_wall = -math.inf
+        self._refresh = self.create_client(Empty, "request_nomotion_update")
+        self._odom_sim = -math.inf
         self._map_source = PoseSource(source="localiser", spawn=self._spawn,
                                       policy=LocaliserPolicy(), odom_timeout_s=ODOM_MAX_AGE_S)
         self._sequence = 0
@@ -245,6 +256,7 @@ class Nav2Adapter(Node):
         group = ReentrantCallbackGroup()
         self.create_subscription(Odometry, "odom", self._on_odom, 20, callback_group=group)
         self.create_subscription(PoseWithCovarianceStamped, "amcl_pose", self._on_map_pose, 10)
+        self.create_subscription(PoseStamped, "scan_fix", self._on_scan_fix, 1)
         self.create_subscription(
             String,
             str(self.get_parameter("gate_state_topic").value),
@@ -303,7 +315,15 @@ class Nav2Adapter(Node):
     # inputs
     # ------------------------------------------------------------------ #
 
+    def _on_scan_fix(self, msg):
+        if msg.header.frame_id == "map":
+            p = msg.pose
+            stamp = msg.header.stamp
+            self._fix = ((p.position.x,p.position.y,_yaw_of(p.orientation)),
+                         stamp.sec+stamp.nanosec*1e-9, time.monotonic())
+
     def _on_odom(self, msg: Odometry) -> None:
+        self._odom_sim = msg.header.stamp.sec + msg.header.stamp.nanosec*1e-9
         pose = msg.pose.pose
         self._x = pose.position.x
         self._y = pose.position.y
@@ -316,6 +336,11 @@ class Nav2Adapter(Node):
         self._odom_stamp = time.monotonic()
         self._odom_seen += 1
         self._map_source.note_odom(raw=(self._x,self._y,self._yaw), wall=self._odom_stamp)
+        with self._dwell_lock:
+            if self._dwell is not None:
+                stamp = msg.header.stamp
+                self._dwell_ok = self._dwell.update(
+                    stamp.sec*1_000_000_000+stamp.nanosec, self._speed, self._ang)
 
     def _on_map_pose(self, msg):
         if msg.header.frame_id.lstrip("/") != "map":
@@ -323,6 +348,7 @@ class Nav2Adapter(Node):
         pose = msg.pose.pose
         self._map_source.note_localiser(pose=(pose.position.x, pose.position.y,
                                                _yaw_of(pose.orientation)), wall=time.monotonic())
+        self._map_wall = time.monotonic()
 
     def _on_gate_state(self, msg: String) -> None:
         """Best-effort diagnostic only.
@@ -714,7 +740,29 @@ class Nav2Adapter(Node):
                     ReasonCode.NAV_FAILED,
                     "navigate_to_pose action server absent for this robot",
                 )
-            ok, nav_state, detail = self._drive(handle, target, t0)
+            # Approach along the final heading to avoid a skid-steer pivot
+            # at the pad. Both goals use the same Nav2 and leg deadline.
+            entry = approach(target) if goal.goal_station else None
+            p = self._map_source.trusted(now=t0).pose
+            nav_target = target
+            serving = bool(goal.goal_station and service_only(goal.leg_id))
+            if serving:
+                ok, nav_state, detail = True, "VERIFYING", "stationary service"
+            elif entry and p and (math.dist(p[:2], target[:2]) > .3 or
+                                not self._pad_verified(target)):
+                ok, nav_state, detail = self._drive(handle, entry, t0)
+                if ok:
+                    nav_target = self._approach_fix(handle, target)
+                    if nav_target is None:
+                        ok, nav_state, detail = False, "STAGING_UNCONFIRMED", "no consistent staging fix"
+            else:
+                ok, nav_state, detail = True, "SUCCEEDED", "already stationary on pad"
+            if ok and not serving and not (goal.goal_station and self._pad_verified(target)):
+                ok, nav_state, detail = self._drive(handle, nav_target, t0)
+            if ok and goal.goal_station and not self._confirm_station(handle, target, t0):
+                ok, nav_state, detail = False, "ARRIVAL_UNCONFIRMED", "station pose or dwell unverified"
+            elif ok and serving:
+                nav_state = "SUCCEEDED"
             if ok:
                 reason = ReasonCode.OK
             elif nav_state == NAV2_NOT_ACTIVE_LABEL:
@@ -842,8 +890,10 @@ class Nav2Adapter(Node):
             # and the symptom is an unexplained extrapolation abort.
             nav_goal.pose.header.stamp.sec = 0
             nav_goal.pose.header.stamp.nanosec = 0
-            nav_goal.pose.pose.position.x = float(target[0])
-            nav_goal.pose.pose.position.y = float(target[1])
+            from fleet_core.geometry import nav_target
+            nx, ny, _ = nav_target(*target)
+            nav_goal.pose.pose.position.x = float(nx)
+            nav_goal.pose.pose.position.y = float(ny)
             nav_goal.pose.pose.orientation.z = float(math.sin(target[2] / 2.0))
             nav_goal.pose.pose.orientation.w = float(math.cos(target[2] / 2.0))
 
@@ -872,9 +922,9 @@ class Nav2Adapter(Node):
                 continue
 
             result_future = nav_handle.get_result_async()
-            deadline = time.monotonic() + timeout
+            deadline = t0 + timeout
             while not result_future.done():
-                if handle.is_cancel_requested:
+                if handle.is_cancel_requested or time.monotonic() > deadline:
                     nav_handle.cancel_goal_async()
                     # The action may keep driving until Nav2 reaches a terminal
                     # status. A cancel request alone is not a stop witness.
@@ -882,10 +932,9 @@ class Nav2Adapter(Node):
                     if getattr(ended, "status", None) not in (STATUS_CANCELED, STATUS_SUCCEEDED, 6):
                         self.cancel_unconfirmed += 1
                         return False, "CANCEL_UNCONFIRMED", "no terminal Nav2 result"
-                    return False, "CANCELED", "Nav2 ended, measured rest required"
-                if time.monotonic() > deadline:
-                    nav_handle.cancel_goal_async()
-                    return (False, "TIMEOUT", f"leg exceeded {timeout:.0f}s")
+                    if handle.is_cancel_requested:
+                        return False, "CANCELED", "Nav2 ended, measured rest required"
+                    return False, "TIMEOUT", f"leg exceeded {timeout:.0f}s"
                 time.sleep(0.1)
 
             wrapped = result_future.result()
@@ -917,6 +966,72 @@ class Nav2Adapter(Node):
             return (True, "SUCCEEDED", f"reached {handle.request.goal_station}")
 
         return (False, "RETRIES_EXHAUSTED", f"{self.max_retries} attempts rejected")
+
+    def _pad_verified(self, target):
+        now = time.monotonic()
+        estimate = self._map_source.trusted(now=now)
+        fix,sim,wall = self._fix
+        return bool(self._stopped() and estimate.usable and estimate.pose
+                    and now-wall <= .6 and at_station(target,fix,self._odom_sim-sim)
+                    and math.dist(target[:2],estimate.pose[:2]) <= .15
+                    and abs(math.remainder(target[2]-estimate.pose[2],math.tau)) <= .20)
+
+    def _approach_fix(self, handle, target):
+        deadline = time.monotonic()+6.
+        while time.monotonic() < deadline and not handle.is_cancel_requested:
+            now = time.monotonic()
+            estimate = self._map_source.trusted(now=now)
+            fix,sim,wall = self._fix
+            if (self._stopped() and estimate.usable and fix and now-wall <= .6
+                    and 0 <= self._odom_sim-sim <= .4
+                    and math.dist(fix[:2], approach(target)[:2]) < .30):
+                corrected = align_goal(target,estimate.pose,fix)
+                if corrected is not None:
+                    self.get_logger().info(f"pad staging scan={fix} amcl={estimate.pose} target={corrected}")
+                    return corrected
+            time.sleep(.05)
+        return None
+
+    def _confirm_station(self, handle, target, started):
+        goal = handle.request
+        refresh = StationRefresh()
+        duration = goal.service_duration_s
+        deadline = min(started+(goal.timeout_sim_s or self.leg_timeout_s),
+                       time.monotonic()+max(15., 5*(duration+1.)))
+        with self._dwell_lock:
+            self._dwell = ServiceWindow(duration)
+            self._dwell_ok = False
+        try:
+            while time.monotonic() < deadline:
+                if handle.is_cancel_requested or self._live_command != goal.command_id:
+                    return False
+                with self._dwell_lock:
+                    ready = self._dwell_ok
+                if ready and self._stopped():
+                    estimate = self._map_source.trusted(now=time.monotonic())
+                    fix,sim,wall = self._fix
+                    if (estimate.usable and estimate.pose and time.monotonic()-wall <= .6
+                            and 0 <= self._odom_sim-sim <= .4):
+                        within = at_station(target, fix, self._odom_sim-sim)
+                        if (not refresh.count or refresh.updated(self._map_wall,wall)):
+                            if self._pad_verified(target):
+                                self.get_logger().info(
+                                    f"station={goal.goal_station} scan={fix} amcl={estimate.pose} verified")
+                                return True
+                            if not within or refresh.count >= 3:
+                                return False
+                        # A stopped robot may not get a new AMCL estimate on its own.
+                        # Never reset its pose or count a refresh as a successful service.
+                        if (within and self._refresh.service_is_ready()
+                                and refresh.request(time.monotonic(),deadline,stopped=self._stopped())):
+                            self._refresh.call_async(Empty.Request())
+                            self.get_logger().info(
+                                f"station={goal.goal_station} scan={fix} amcl={estimate.pose} refresh={refresh.count}")
+                time.sleep(.05)
+            return False
+        finally:
+            with self._dwell_lock:
+                self._dwell = None
 
     def _wait_for_rest(self, timeout_s: float = CANCEL_SETTLE_S) -> bool:
         """Wait for measured rest. Returns whether it actually happened."""
